@@ -1,0 +1,9 @@
+node_modules
+dist
+.env
+.env.*
+src/generated
+**/*.test.ts
+src/__tests__
+.agents
+.claude
