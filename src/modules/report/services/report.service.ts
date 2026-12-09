@@ -10,9 +10,10 @@ import { attendanceRate, type StatusCounts } from "../../attendance/services/rat
 import { getScale, sectionResults } from "../../exam/services/exam.service.js";
 import { bandFor } from "../../exam/services/grading.js";
 import { collectionReport, outstandingReport } from "../../finance/services/finance.service.js";
+import { env } from "../../../config/env.js";
+import { localDay } from "../../../utils/localDay.js";
 
 const DAY = 86_400_000;
-const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 
 async function resolveYear(schoolId: string, academicYearId?: string) {
   const year = await prisma.academicYear.findFirst({
@@ -181,15 +182,18 @@ export async function examAnalysis(schoolId: string, examId: string) {
 export async function financeMonthly(schoolId: string, academicYearId: string) {
   await resolveYear(schoolId, academicYearId);
   // float8, not int: a month of paisa overflows int4 past ~Rs 2.15 crore; float8 is exact to 2^53 and arrives as a JS number.
+  // Timestamps (issued, adjusted, refunded) are UTC; group them by the school-local month, like collectionReport.
+  // receivedAt is already a calendar date, so it is grouped as stored.
+  const tz = env.SCHOOL_TZ;
   type Row = { month: string; amount: number };
   const [billed, adjusted, collected, refunded] = await Promise.all([
     prisma.$queryRaw<Row[]>`
-      SELECT to_char(date_trunc('month', i."issuedAt"), 'YYYY-MM') AS month, coalesce(sum(it."amount"), 0)::float8 AS amount
+      SELECT to_char(date_trunc('month', (i."issuedAt" AT TIME ZONE 'UTC') AT TIME ZONE ${tz}), 'YYYY-MM') AS month, coalesce(sum(it."amount"), 0)::float8 AS amount
       FROM "Invoice" i JOIN "InvoiceItem" it ON it."invoiceId" = i."id"
       WHERE i."schoolId" = ${schoolId} AND i."academicYearId" = ${academicYearId} AND i."voidedAt" IS NULL
       GROUP BY 1`,
     prisma.$queryRaw<Row[]>`
-      SELECT to_char(date_trunc('month', a."createdAt"), 'YYYY-MM') AS month, coalesce(sum(a."amount"), 0)::float8 AS amount
+      SELECT to_char(date_trunc('month', (a."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ${tz}), 'YYYY-MM') AS month, coalesce(sum(a."amount"), 0)::float8 AS amount
       FROM "InvoiceAdjustment" a JOIN "Invoice" i ON i."id" = a."invoiceId"
       WHERE i."schoolId" = ${schoolId} AND i."academicYearId" = ${academicYearId} AND i."voidedAt" IS NULL
       GROUP BY 1`,
@@ -199,7 +203,7 @@ export async function financeMonthly(schoolId: string, academicYearId: string) {
       WHERE i."schoolId" = ${schoolId} AND i."academicYearId" = ${academicYearId}
       GROUP BY 1`,
     prisma.$queryRaw<Row[]>`
-      SELECT to_char(date_trunc('month', r."refundedAt"), 'YYYY-MM') AS month, coalesce(sum(r."amount"), 0)::float8 AS amount
+      SELECT to_char(date_trunc('month', (r."refundedAt" AT TIME ZONE 'UTC') AT TIME ZONE ${tz}), 'YYYY-MM') AS month, coalesce(sum(r."amount"), 0)::float8 AS amount
       FROM "Refund" r JOIN "Payment" p ON p."id" = r."paymentId" JOIN "Invoice" i ON i."id" = p."invoiceId"
       WHERE i."schoolId" = ${schoolId} AND i."academicYearId" = ${academicYearId}
       GROUP BY 1`,
@@ -218,8 +222,9 @@ export async function financeMonthly(schoolId: string, academicYearId: string) {
 /** The admin dashboard in one call: people, attendance, results, homework and money. */
 export async function overview(schoolId: string, academicYearId?: string, now = new Date()) {
   const year = await resolveYear(schoolId, academicYearId);
-  const today = isoDay(now);
-  const monthAgo = isoDay(new Date(now.getTime() - 30 * DAY));
+  // School-local dates: payments and attendance are stored by the school's calendar day.
+  const today = localDay(now);
+  const monthAgo = localDay(new Date(now.getTime() - 30 * DAY));
   const monthStart = `${today.slice(0, 8)}01`;
 
   const [students, teachers, sections, todayRegisters, attendance30, latestExam, homework, money, thisMonth] = await Promise.all([

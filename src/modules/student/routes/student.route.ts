@@ -7,6 +7,7 @@ import { validate } from "../../../middleware/validate.middleware.js";
 import { idParams } from "../../../utils/validators.js";
 import {
   createStudentSchema,
+  importStudentsSchema,
   updateStudentSchema,
   listStudentsSchema,
   linkGuardianSchema,
@@ -25,6 +26,7 @@ const studentRouter = Router();
 studentRouter.use(requireAuth, requireSchool);
 
 studentRouter.post("/", authorize("student.create"), validate(createStudentSchema), c.createStudentHandler);
+studentRouter.post("/import", authorize("student.create"), validate(importStudentsSchema), c.importStudentsHandler);
 studentRouter.get("/", authorize("student.list"), validate(listStudentsSchema), c.listStudentsHandler);
 // Self-scoped, so any member of the school may ask (school.read, like /teachers/me); must precede /:id.
 studentRouter.get("/me", authorize("school.read"), c.getMyStudentHandler);

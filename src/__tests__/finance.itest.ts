@@ -4,14 +4,16 @@
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { localDay } from "../utils/localDay.js";
 import { api, createSchool, expectOk, registerUser, startServer, stopServer, uniqueEmail } from "./helpers.js";
 import { drainOutbox } from "../worker/outbox.js";
 import { closeQueues } from "../lib/queue.js";
 import { invoiceSummaries } from "../modules/finance/services/finance.service.js";
 
 const year = new Date().getUTCFullYear();
-const today = new Date().toISOString().slice(0, 10);
-const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+// School-local dates, as the API uses them (UTC dates would be a day behind for 5h45m of every day).
+const today = localDay();
+const inDays = (n: number) => localDay(new Date(Date.now() + n * 86_400_000));
 
 describe("Finance", () => {
   before(startServer);
@@ -70,7 +72,7 @@ describe("Finance", () => {
     assert.equal(new Set(batched).size, 3, "batches follow on without repeats or gaps");
     const invoiceOf = (studentId: string) => unpaid.body.data.find((i: any) => i.student.id === studentId);
     const ashaInv = invoiceOf(asha.id);
-    assert.match(ashaInv.number, new RegExp(`^INV-${new Date().getUTCFullYear()}-\\d{6}$`));
+    assert.match(ashaInv.number, new RegExp(`^INV-${today.slice(0, 4)}-\\d{6}$`));
     assert.equal(ashaInv.totalDue, 1_800_000);
     assert.equal(invoiceOf(chandra.id).totalDue, 1_800_000); // only the Term 1 tuition line
 
