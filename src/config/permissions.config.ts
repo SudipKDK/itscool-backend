@@ -2,6 +2,9 @@ export const PERMISSION_CATALOG = {
   school: ["read", "update"],
   user: ["read", "list", "create", "update", "delete"], // school membership
   student: ["read", "list", "create", "update", "delete"],
+  // list: see the applications pipeline (admins; teachers hold student.list for rosters, not this).
+  // Changing applications needs student.create.
+  admission: ["list"],
   teacher: ["read", "list", "create", "update", "delete"],
   guardian: ["read", "list", "create", "update", "delete"],
   enrollment: ["read", "list", "create", "update"],

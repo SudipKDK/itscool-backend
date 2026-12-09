@@ -64,6 +64,37 @@ export async function createStudent(schoolId: string, data: CreateStudentInput) 
   }
 }
 
+class DryRunRollback extends Error {}
+
+/**
+ * Bulk admission (CSV import): every row goes through the same createStudentInTx as a single admission,
+ * in one serializable transaction, so the file lands whole or not at all. A dry run does the real work
+ * (duplicates, section capacity...) and rolls back, so the preview catches what the import would.
+ * Stops at the first failing row: a failed statement aborts the Postgres transaction.
+ */
+export async function importStudents(schoolId: string, rows: CreateStudentInput[], dryRun: boolean) {
+  let row = 0;
+  try {
+    await serializable(
+      async (tx) => {
+        for (row = 0; row < rows.length; row++) await createStudentInTx(tx, schoolId, rows[row]!);
+        if (dryRun) throw new DryRunRollback();
+      },
+      5,
+      120_000
+    );
+  } catch (error) {
+    if (error instanceof DryRunRollback) return { dryRun, imported: 0, valid: rows.length };
+    try {
+      mapUnique(error);
+    } catch (mapped) {
+      if (!(mapped instanceof AppError)) throw mapped;
+      throw new AppError(mapped.code, `Row ${row + 1}: ${mapped.message}`, mapped.statusCode);
+    }
+  }
+  return { dryRun, imported: rows.length, valid: rows.length };
+}
+
 /**
  * Staff (anyone holding student.list) may view every student in the school. Everyone else, e.g.
  * guardians and students, only the students they are linked to. A guardian holding student.read

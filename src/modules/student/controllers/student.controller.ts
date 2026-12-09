@@ -15,6 +15,11 @@ export const createStudentHandler = catchAsync(async (req: Request, res: Respons
   send(res, await studentService.createStudent(req.schoolId!, req.body), 201);
 });
 
+export const importStudentsHandler = catchAsync(async (req: Request, res: Response) => {
+  const { rows, dryRun } = req.body;
+  send(res, await studentService.importStudents(req.schoolId!, rows, dryRun), dryRun ? 200 : 201);
+});
+
 export const getMyStudentHandler = catchAsync(async (req: Request, res: Response) => {
   send(res, await studentService.getMyStudent(req.schoolId!, req.user!.id));
 });

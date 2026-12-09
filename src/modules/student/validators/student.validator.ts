@@ -31,6 +31,14 @@ export const createStudentSchema = z.object({
   }),
 });
 
+/** CSV import: the same body as one admission, per row. dryRun (default) checks without saving. */
+export const importStudentsSchema = z.object({
+  body: z.object({
+    dryRun: z.boolean().default(true),
+    rows: z.array(createStudentSchema.shape.body).min(1, "The file has no students").max(1000, "Import at most 1,000 students at a time"),
+  }),
+});
+
 export const updateStudentSchema = z.object({
   params: z.object({ id: id("student ID") }),
   body: studentFields.partial().extend({ status: z.enum(STUDENT_STATUSES).optional() }),
