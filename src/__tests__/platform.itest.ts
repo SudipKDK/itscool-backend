@@ -82,4 +82,21 @@ describe("Platform (super admin)", () => {
     assert.ok(roles.some((r: any) => r.schoolId === east.id && r.role === "SCHOOL_ADMIN" && r.schoolBrandColor === "#1d4ed8"));
     assert.ok(!expectOk(await api("GET", "/auth/me", P)).roles.some((r: any) => r.schoolId === east.id));
   });
+
+  it("enforces the plan's limit on active students", async () => {
+    const s = await createSchool("Capped School");
+    const A = { token: s.admin.token, school: s.schoolId };
+    await prisma.schoolSubscription.create({ data: { schoolId: s.schoolId, plan: "starter", modules: [] } }); // starter: 150
+    await prisma.student.createMany({ data: Array.from({ length: 149 }, (_, i) => ({ schoolId: s.schoolId, firstName: "S", lastName: String(i) })) });
+
+    const last = expectOk(await api("POST", "/students", { ...A, body: { firstName: "Last", lastName: "Place" } }), 201);
+    const over = await api("POST", "/students", { ...A, body: { firstName: "One", lastName: "Too many" } });
+    assert.deepEqual([over.status, over.body.error.code], [403, "PLAN_LIMIT"]);
+
+    // Students who left don't count, and bringing one back is checked like a new admission.
+    expectOk(await api("PATCH", `/students/${last.id}`, { ...A, body: { status: "WITHDRAWN" } }));
+    expectOk(await api("POST", "/students", { ...A, body: { firstName: "Next", lastName: "In" } }), 201);
+    const back = await api("PATCH", `/students/${last.id}`, { ...A, body: { status: "ACTIVE" } });
+    assert.deepEqual([back.status, back.body.error.code], [403, "PLAN_LIMIT"]);
+  });
 });
