@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { id, name, optionalText } from "../../../utils/validators.js";
+import { id, name, optionalText, admissionNumber, birthDay } from "../../../utils/validators.js";
 import { paginationQuery } from "../../../utils/pagination.js";
 
 export const STAGES = ["ENQUIRY", "APPLIED", "OFFERED", "ENROLLED", "DECLINED"] as const;
@@ -11,7 +11,7 @@ const fields = z.object({
   gradeId: id("grade ID"),
   firstName: name(100),
   lastName: name(100),
-  dateOfBirth: z.iso.date().nullish(),
+  dateOfBirth: birthDay.nullish(),
   gender: z.enum(["MALE", "FEMALE", "OTHER"]).nullish(),
   guardianFirstName: name(100),
   guardianLastName: name(100),
@@ -39,7 +39,7 @@ export const updateAdmissionSchema = z.object({
 
 export const enrolSchema = z.object({
   params: z.object({ id: id("admission ID") }),
-  body: z.object({ sectionId: id("section ID"), rollNumber: optionalText(20), admissionNumber: optionalText(50) }),
+  body: z.object({ sectionId: id("section ID"), rollNumber: optionalText(20), admissionNumber: admissionNumber }),
 });
 
 export const listAdmissionsSchema = z.object({

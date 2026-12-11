@@ -12,6 +12,12 @@ export type DomainEvents = {
   "exam.published": { schoolId: string; examId: string };
   "assignment.created": { schoolId: string; assignmentId: string };
   "submission.graded": { schoolId: string; submissionId: string };
+  /** A student handed in (or updated) homework: their teacher hears about it. */
+  "submission.received": { schoolId: string; submissionId: string };
+  /** The teacher sent graded work back for changes: the student hears about it. */
+  "submission.returned": { schoolId: string; submissionId: string };
+  "absence.requested": { schoolId: string; requestId: string };
+  "absence.decided": { schoolId: string; requestId: string };
   "invoice.issued": { schoolId: string; invoiceId: string };
   "payment.received": { schoolId: string; paymentId: string };
   /** A fee reminder: balance and day are captured when sent, so the message states what was owed then. */

@@ -11,6 +11,10 @@ import {
   notifyPaymentReceived,
   notifyResultsPublished,
   notifySubmissionGraded,
+  notifySubmissionReceived,
+  notifySubmissionReturned,
+  notifyAbsenceRequested,
+  notifyAbsenceDecided,
 } from "../modules/notification/services/notification.service.js";
 
 const MAX_ATTEMPTS = 8;
@@ -21,6 +25,10 @@ const handlers: { [K in EventType]: (db: Db, payload: DomainEvents[K]) => Promis
   "exam.published": notifyResultsPublished,
   "assignment.created": notifyAssignmentCreated,
   "submission.graded": notifySubmissionGraded,
+  "submission.received": notifySubmissionReceived,
+  "submission.returned": notifySubmissionReturned,
+  "absence.requested": notifyAbsenceRequested,
+  "absence.decided": notifyAbsenceDecided,
   "invoice.issued": notifyInvoiceIssued,
   "payment.received": notifyPaymentReceived,
   "invoice.reminder": notifyInvoiceReminder,

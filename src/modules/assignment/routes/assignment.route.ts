@@ -6,7 +6,7 @@ import { authorize } from "../../../middleware/auth/authorize.js";
 import { validate } from "../../../middleware/validate.middleware.js";
 import { send } from "../../../utils/response.js";
 import { idParams } from "../../../utils/validators.js";
-import { createAssignmentSchema, gradeSchema, listAssignmentsSchema, updateAssignmentSchema, type ListAssignmentsQuery } from "../validators/assignment.validator.js";
+import { createAssignmentSchema, gradeSchema, returnSchema, listAssignmentsSchema, updateAssignmentSchema, type ListAssignmentsQuery } from "../validators/assignment.validator.js";
 import * as svc from "../services/assignment.service.js";
 import { uploadAssignmentDocument } from "../../document/routes/document.route.js";
 
@@ -28,6 +28,12 @@ assignmentRouter.delete("/:id", authorize("assignment.delete"), validate(idParam
 });
 assignmentRouter.get("/:id/submissions", authorize("assignment.list"), validate(idParams), async (req, res) =>
   send(res, await svc.listSubmissions(req.schoolId!, req.user!.id, req.params.id as string)));
+// Send graded work back for changes (clears the grade).
+// After the due date: zero / "Not handed in" for everyone who handed nothing in.
+assignmentRouter.post("/:id/submissions/missing", authorize("assignment.update"), validate(idParams), async (req, res) =>
+  send(res, await svc.markMissing(req.schoolId!, req.user!.id, req.params.id as string)));
+assignmentRouter.post("/:id/submissions/:studentId/return", authorize("assignment.update"), validate(returnSchema), async (req, res) =>
+  send(res, await svc.returnSubmission(req.schoolId!, req.user!.id, req.params.id as string, req.params.studentId as string, req.body.note ?? null)));
 assignmentRouter.put("/:id/submissions/:studentId/grade", authorize("assignment.update"), validate(gradeSchema), async (req, res) =>
   send(res, await svc.gradeSubmission(req.schoolId!, req.user!.id, req.params.id as string, req.params.studentId as string, req.body)));
 

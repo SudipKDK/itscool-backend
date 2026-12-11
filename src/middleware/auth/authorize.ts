@@ -29,9 +29,13 @@ export const authorize = (required: PermissionString) => {
       if (!schoolId) throw new AppError("BAD_REQUEST", "School context is required", 400);
 
       if (!(await hasPermission(schoolId, userId, required))) {
-        // Only on refusal: say why when the reason is a suspension, not a missing permission.
-        const school = await prisma.school.findUnique({ where: { id: schoolId }, select: { suspendedAt: true } });
-        if (school?.suspendedAt) throw new AppError("SCHOOL_SUSPENDED", "This school's account is suspended. Contact the platform administrator.", 403);
+        // Only on refusal: say why. A school you have no role in reads the same whether or not it exists.
+        const school = await prisma.school.findUnique({
+          where: { id: schoolId },
+          select: { suspendedAt: true, users: { where: { userId }, select: { id: true }, take: 1 } },
+        });
+        if (!school?.users.length) throw new AppError("FORBIDDEN", "You are not a member of this school.", 403);
+        if (school.suspendedAt) throw new AppError("SCHOOL_SUSPENDED", "This school's account is suspended. Contact the platform administrator.", 403);
         throw new AppError("FORBIDDEN", `Missing permission: ${required}`, 403);
       }
 

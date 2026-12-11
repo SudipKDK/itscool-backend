@@ -7,6 +7,8 @@ const body = z
     title: name(200),
     body: z.string().trim().min(1, "Cannot be empty").max(10_000),
     audience: z.enum(["SCHOOL", "GRADE", "SECTION"]),
+    // Who reads it within that audience; none means everyone. Staff are TEACHER; admins always see it.
+    roles: z.array(z.enum(["TEACHER", "STUDENT", "GUARDIAN"])).max(3).transform((r) => [...new Set(r)]).default([]),
     gradeId: id("grade ID").optional(),
     sectionId: id("section ID").optional(),
   })

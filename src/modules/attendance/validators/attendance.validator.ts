@@ -40,3 +40,16 @@ export const studentReportSchema = z.object({ params: z.object({ studentId: id("
 export type MarkRegisterInput = z.infer<typeof markRegisterSchema>["body"];
 export type CorrectRecordInput = z.infer<typeof correctRecordSchema>["body"];
 export type AttendanceStatusValue = (typeof ATTENDANCE_STATUSES)[number];
+
+// ─── Absence requests ────────────────────────────────────────────────────────
+
+export const createAbsenceSchema = z.object({
+  body: z
+    .object({ studentId: id("student ID"), fromDate: day, toDate: day, reason: z.string().trim().min(3, "Say why").max(500) })
+    .refine((b) => b.fromDate <= b.toDate, { error: "The last day can't be before the first", path: ["toDate"] }),
+});
+export const listAbsenceSchema = z.object({ query: z.object({ status: z.enum(["PENDING", "APPROVED", "DECLINED"]).optional() }) });
+export const decideAbsenceSchema = z.object({
+  params: z.object({ id: id("request ID") }),
+  body: z.object({ approve: z.boolean(), note: optionalText(500) }),
+});

@@ -112,3 +112,15 @@ export async function racedAgainst<T>(change: (tx: Db) => Promise<unknown>, requ
   );
   return pending;
 }
+
+/** The date n school days before today, as YYYY-MM-DD. Saturdays are skipped: there are no registers then. */
+export function schoolDay(n = 0): string {
+  const d = new Date();
+  d.setUTCHours(0, 0, 0, 0);
+  if (d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
+  for (let left = n; left > 0; ) {
+    d.setUTCDate(d.getUTCDate() - 1);
+    if (d.getUTCDay() !== 6) left--;
+  }
+  return d.toISOString().slice(0, 10);
+}

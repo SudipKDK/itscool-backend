@@ -1,9 +1,9 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { api, createSchool, expectOk, registerUser, startServer, stopServer, uniqueEmail } from "./helpers.js";
+import { api, createSchool, expectOk, registerUser, startServer, stopServer, uniqueEmail, schoolDay } from "./helpers.js";
 import { prisma } from "../lib/prisma.js";
 
-const today = new Date().toISOString().slice(0, 10);
+const today = schoolDay(); // the latest day with a register (not a Saturday)
 const year = new Date().getUTCFullYear();
 
 async function setup() {
@@ -17,7 +17,7 @@ async function setup() {
   const tUser = await registerUser(uniqueEmail("t"));
   const otherUser = await registerUser(uniqueEmail("t2"));
   const teacher = await post("/teachers", { email: tUser.email });
-  await post("/teachers", { email: otherUser.email });
+  const other = await post("/teachers", { email: otherUser.email });
   const mine = await post("/academic/sections", { gradeId: grade.id, academicYearId: y.id, name: "A", classTeacherId: teacher.id });
   const notMine = await post("/academic/sections", { gradeId: grade.id, academicYearId: y.id, name: "B" });
   await post(`/academic/sections/${notMine.id}/subjects`, { subjectId: subject.id });
@@ -33,12 +33,46 @@ async function setup() {
       })
     );
   }
-  return { A, T: { token: tUser.token, school: schoolId }, O: { token: otherUser.token, school: schoolId }, mine, notMine, students };
+  return { A, T: { token: tUser.token, school: schoolId }, O: { token: otherUser.token, school: schoolId }, mine, notMine, students, other, subject };
 }
 
 describe("Attendance", () => {
   before(startServer);
   after(stopServer);
+
+  it("the class teacher owns the daily register; no registers on Saturdays, holidays or long after", async () => {
+    const s = await setup();
+    const [ann, ben, cal] = s.students;
+    const all = (status: string) => ({ records: [ann, ben, cal].map((x: any) => ({ studentId: x.id, status })) });
+    const put = (who: any, day: string) => api("PUT", `/attendance/sections/${s.mine.id}/${day}`, { ...who, body: all("PRESENT") });
+
+    // A subject teacher of 5A can read its register but not take it; the class teacher can.
+    expectOk(await api("POST", `/academic/sections/${s.mine.id}/subjects`, { ...s.A, body: { subjectId: s.subject.id, teacherId: s.other.id } }), 201);
+    const asOther = expectOk(await api("GET", `/attendance/sections/${s.mine.id}/${today}`, s.O));
+    assert.deepEqual([asOther.canTake, asOther.closedReason], [false, null]);
+    assert.equal((await put(s.O, today)).status, 403);
+    assert.equal(expectOk(await api("GET", `/attendance/sections/${s.mine.id}/${today}`, s.T)).canTake, true);
+    expectOk(await put(s.T, today));
+
+    // Saturday is the weekly holiday; so is any day on the school calendar.
+    const sat = new Date(`${today}T00:00:00Z`);
+    sat.setUTCDate(sat.getUTCDate() - ((sat.getUTCDay() + 1) % 7 || 7));
+    const saturday = sat.toISOString().slice(0, 10);
+    if (saturday.startsWith(String(year))) {
+      assert.equal((await put(s.A, saturday)).status, 400);
+      assert.match(expectOk(await api("GET", `/attendance/sections/${s.mine.id}/${saturday}`, s.T)).closedReason, /Saturday/);
+    }
+    const holiday = schoolDay(1);
+    expectOk(await api("POST", "/schools/current/holidays", { ...s.A, body: { date: holiday, name: "Teej" } }), 201);
+    assert.equal((await put(s.T, holiday)).status, 400);
+
+    // Teachers fill in registers up to a week back; older ones are an admin's job.
+    const old = schoolDay(10);
+    if (old.startsWith(String(year))) {
+      assert.equal((await put(s.T, old)).status, 400);
+      expectOk(await put(s.A, old));
+    }
+  });
 
   it("draft -> submit -> locked -> audited correction, with events and reports", async () => {
     const s = await setup();

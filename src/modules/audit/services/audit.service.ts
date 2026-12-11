@@ -63,3 +63,11 @@ export async function listAuditLogs(schoolId: string, q: ListAuditLogsQuery): Pr
   ]);
   return { items, meta: pageMeta(total, q) };
 }
+
+/**
+ * Audit a setup change (years, classes, rooms, timetable…) after it is written.
+ * shortcut: not in the change's transaction, because those repositories don't take one; a failed audit insert
+ * after a successful change loses that entry. Move into the transaction if setup changes need a guaranteed trail.
+ */
+export const auditChange = (schoolId: string, action: string, entityType: string, entityId: string, oldValues?: unknown, newValues?: unknown) =>
+  recordAudit({ schoolId, action, entityType, entityId, oldValues, newValues });

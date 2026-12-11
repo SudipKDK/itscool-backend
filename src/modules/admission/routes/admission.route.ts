@@ -8,12 +8,12 @@ import { idParams } from "../../../utils/validators.js";
 import { createAdmissionSchema, enrolSchema, listAdmissionsSchema, updateAdmissionSchema } from "../validators/admission.validator.js";
 import * as svc from "../services/admission.service.js";
 
-// Admissions use the student permissions: viewing needs student.list, changing needs student.create.
+// Viewing needs admission.list (not student.list: teachers have that); changing needs student.create.
 export const admissionRouter = Router();
 admissionRouter.use(requireAuth, requireSchool);
 
 const pid = (req: { params: Record<string, unknown> }) => req.params.id as string;
-admissionRouter.get("/", authorize("student.list"), validate(listAdmissionsSchema), async (req, res) => {
+admissionRouter.get("/", authorize("admission.list"), validate(listAdmissionsSchema), async (req, res) => {
   const { items, meta } = await svc.listAdmissions(req.schoolId!, req.query as unknown as Parameters<typeof svc.listAdmissions>[1]);
   send(res, items, 200, meta);
 });

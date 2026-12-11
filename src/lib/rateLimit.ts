@@ -7,6 +7,7 @@ import type { RequestHandler } from "express";
 import { RedisStore, type RedisReply } from "rate-limit-redis";
 import { Redis } from "ioredis";
 import { env } from "../config/env.js";
+import { logger } from "../config/logger/logger.js";
 
 let client: Redis | null = null;
 /** One lazily created connection for all limiters; closed on shutdown. */
@@ -27,12 +28,22 @@ export async function closeLimiterRedis(): Promise<void> {
  * `memoryFallback` (credential endpoints) it falls back to a per-instance in-memory limit instead,
  * so brute force and reset-email floods stay throttled while Redis is down.
  */
+/**
+ * express-rate-limit calls decrement (skipSuccessfulRequests) without awaiting or catching it, so a Redis timeout there
+ * became an unhandled rejection, which shuts the server down. A missed decrement only over-counts one attempt.
+ */
+class SafeRedisStore extends RedisStore {
+  override async decrement(key: string): Promise<void> {
+    await super.decrement(key).catch((err: unknown) => logger.warn({ err }, "rate limiter decrement failed"));
+  }
+}
+
 export function redisLimiter(name: string, options: Partial<Options>, { memoryFallback = false } = {}): RequestHandler {
   const base = { standardHeaders: "draft-8", legacyHeaders: false, ...options } as const;
   const shared = rateLimit({
     ...base,
     passOnStoreError: !memoryFallback,
-    store: new RedisStore({
+    store: new SafeRedisStore({
       prefix: `${env.QUEUE_PREFIX}:rl:${name}:`,
       sendCommand: (command: string, ...args: string[]) => limiterRedis().call(command, ...args) as Promise<RedisReply>,
     }),

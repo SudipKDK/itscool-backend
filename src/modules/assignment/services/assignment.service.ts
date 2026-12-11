@@ -52,17 +52,25 @@ async function getRow(schoolId: string, id: string) {
 
 // ─── Teacher / admin ─────────────────────────────────────────────────────────
 
+/** Create homework for one class subject, or the same homework for several sections at once (all or none). */
 export async function createAssignment(schoolId: string, userId: string, data: CreateAssignmentInput) {
-  await assertCanManage(schoolId, userId, data.classSubjectId);
-  return prisma.$transaction(async (tx) => {
-    const a = await tx.assignment.create({
-      data: { schoolId, classSubjectId: data.classSubjectId, title: data.title, instructions: data.instructions, dueAt: data.dueAt, maxPoints: data.maxPoints ?? null },
-      include: assignmentInclude,
-    });
-    await publish(tx, "assignment.created", { schoolId, assignmentId: a.id });
-    await recordAudit({ schoolId, action: "assignment.create", entityType: "Assignment", entityId: a.id, newValues: data }, tx);
-    return a;
+  const { alsoClassSubjectIds, ...fields } = data;
+  const targets = [...new Set([data.classSubjectId, ...(alsoClassSubjectIds ?? [])])];
+  for (const csId of targets) await assertCanManage(schoolId, userId, csId);
+  const created = await prisma.$transaction(async (tx) => {
+    const out = [];
+    for (const classSubjectId of targets) {
+      const a = await tx.assignment.create({
+        data: { schoolId, classSubjectId, title: fields.title, instructions: fields.instructions, dueAt: fields.dueAt, maxPoints: fields.maxPoints ?? null },
+        include: assignmentInclude,
+      });
+      await publish(tx, "assignment.created", { schoolId, assignmentId: a.id });
+      await recordAudit({ schoolId, action: "assignment.create", entityType: "Assignment", entityId: a.id, newValues: { ...fields, classSubjectId } }, tx);
+      out.push(a);
+    }
+    return out;
   });
+  return { ...created[0]!, sectionsAssigned: created.length };
 }
 
 export async function listAssignments(schoolId: string, userId: string, q: ListAssignmentsQuery) {
@@ -160,9 +168,9 @@ export async function listSubmissions(schoolId: string, userId: string, id: stri
         student: { id: r.student.id, name: `${r.student.firstName} ${r.student.lastName}` },
         rollNumber: r.rollNumber,
         enrolled: r.enrolled,
-        missing: !s && pastDue,
+        missing: (!s && pastDue) || s?.kind === "MISSING",
         submission: s
-          ? { body: s.body, link: s.link, submittedAt: s.submittedAt, late: isLate(s.submittedAt, a.dueAt), points: s.points, feedback: s.feedback, gradedAt: s.gradedAt, documents: s.documents }
+          ? { body: s.body, link: s.link, kind: s.kind, submittedAt: s.submittedAt, late: s.kind === "ONLINE" && isLate(s.submittedAt, a.dueAt), points: s.points, feedback: s.feedback, gradedAt: s.gradedAt, documents: s.documents }
           : null,
       };
     })
@@ -176,24 +184,72 @@ export async function gradeSubmission(schoolId: string, userId: string, id: stri
   if (a.maxPoints !== null && data.points !== null && data.points > a.maxPoints) throw new AppError("BAD_REQUEST", `Points cannot be more than ${a.maxPoints}.`, 400);
   if (data.points === null && !data.feedback) throw new AppError("BAD_REQUEST", "Give points or feedback.", 400);
 
-  const before = await prisma.assignmentSubmission.findUnique({ where: { assignmentId_studentId: { assignmentId: id, studentId } } });
-  if (!before || before.schoolId !== schoolId) throw new AppError("NOT_FOUND", "This student hasn't handed anything in yet.", 404);
+  let before = await prisma.assignmentSubmission.findUnique({ where: { assignmentId_studentId: { assignmentId: id, studentId } } });
+  if (before && before.schoolId !== schoolId) before = null;
+  if (!before && !data.onPaper) throw new AppError("NOT_FOUND", "This student hasn't handed anything in yet.", 404);
+  if (!before) {
+    const inClass = await prisma.enrollment.findFirst({ where: { schoolId, studentId, status: "ACTIVE", section: { classSubjects: { some: { id: a.classSubjectId } } } }, select: { id: true } });
+    if (!inClass) throw new AppError("NOT_FOUND", "That student isn't in this class.", 404);
+  }
 
   return prisma.$transaction(async (tx) => {
-    const s = await tx.assignmentSubmission.update({
-      where: { id: before.id },
-      data: { points: data.points, feedback: data.feedback ?? null, gradedAt: new Date() },
-    });
+    const grade = { points: data.points, feedback: data.feedback ?? null, gradedAt: new Date() };
+    const s = before
+      ? await tx.assignmentSubmission.update({ where: { id: before.id }, data: { ...grade, ...(data.onPaper && { kind: "PAPER" as const }) } })
+      : await tx.assignmentSubmission.create({ data: { schoolId, assignmentId: id, studentId, body: "", submittedAt: new Date(), kind: "PAPER", ...grade } });
     await publish(tx, "submission.graded", { schoolId, submissionId: s.id });
     await recordAudit(
       {
         schoolId,
-        action: before.gradedAt ? "submission.regrade" : "submission.grade",
+        action: before?.gradedAt ? "submission.regrade" : "submission.grade",
         entityType: "AssignmentSubmission",
         entityId: s.id,
-        ...(before.gradedAt && { oldValues: { points: before.points, feedback: before.feedback } }),
+        ...(before?.gradedAt && { oldValues: { points: before.points, feedback: before.feedback, kind: before.kind } }),
         newValues: { points: s.points, feedback: s.feedback },
       },
+      tx
+    );
+    return s;
+  });
+}
+
+/**
+ * After the due date: everyone in the class who handed nothing in gets "Not handed in" and zero (if the
+ * homework has points), so the grade book is complete. Returning one later lets that student hand in late.
+ */
+export async function markMissing(schoolId: string, userId: string, id: string) {
+  const a = await getRow(schoolId, id);
+  const cs = await assertCanManage(schoolId, userId, a.classSubjectId);
+  if (a.dueAt.getTime() > Date.now()) throw new AppError("BAD_REQUEST", "It isn't due yet, so nobody is missing it.", 400);
+  return prisma.$transaction(async (tx) => {
+    const missing = await tx.enrollment.findMany({
+      where: { schoolId, sectionId: cs.sectionId, status: "ACTIVE", student: { submissions: { none: { assignmentId: id } } } },
+      select: { studentId: true },
+    });
+    const now = new Date();
+    await tx.assignmentSubmission.createMany({
+      data: missing.map((m) => ({ schoolId, assignmentId: id, studentId: m.studentId, body: "", submittedAt: now, kind: "MISSING" as const, points: a.maxPoints === null ? null : 0, feedback: "Not handed in", gradedAt: now })),
+      skipDuplicates: true, // a last-second hand-in wins
+    });
+    await recordAudit({ schoolId, action: "submission.mark_missing", entityType: "Assignment", entityId: id, newValues: { students: missing.map((m) => m.studentId) } }, tx);
+    return { marked: missing.length };
+  });
+}
+
+/**
+ * Send graded work back: the grade is cleared and the student can change and hand it in again.
+ * The note (if any) becomes the feedback they see; the old grade stays in the audit log.
+ */
+export async function returnSubmission(schoolId: string, userId: string, id: string, studentId: string, note: string | null) {
+  const a = await getRow(schoolId, id);
+  await assertCanManage(schoolId, userId, a.classSubjectId);
+  const before = await prisma.assignmentSubmission.findUnique({ where: { assignmentId_studentId: { assignmentId: id, studentId } } });
+  if (!before || before.schoolId !== schoolId) throw new AppError("NOT_FOUND", "This student hasn't handed anything in yet.", 404);
+  return prisma.$transaction(async (tx) => {
+    const s = await tx.assignmentSubmission.update({ where: { id: before.id }, data: { points: null, gradedAt: null, feedback: note } });
+    await publish(tx, "submission.returned", { schoolId, submissionId: s.id });
+    await recordAudit(
+      { schoolId, action: "submission.return", entityType: "AssignmentSubmission", entityId: s.id, oldValues: { points: before.points, feedback: before.feedback, gradedAt: before.gradedAt }, newValues: { feedback: note } },
       tx
     );
     return s;
@@ -222,15 +278,16 @@ export async function studentAssignments(schoolId: string, userId: string, stude
       createdAt: true,
       classSubject: { select: { subject: { select: { name: true } }, teacher: { select: { user: { select: { email: true } } } } } },
       documents: liveDocuments,
-      submissions: { where: { studentId }, select: { body: true, link: true, submittedAt: true, points: true, feedback: true, gradedAt: true, documents: liveDocuments } },
+      submissions: { where: { studentId }, select: { body: true, link: true, kind: true, submittedAt: true, points: true, feedback: true, gradedAt: true, documents: liveDocuments } },
     },
     orderBy: { dueAt: "desc" },
     take: 200,
   });
   return list.map(({ submissions, ...a }) => {
     const s = submissions[0] ?? null;
-    const status = s?.gradedAt ? "GRADED" : s ? "SUBMITTED" : a.dueAt.getTime() < now ? "MISSING" : "TODO";
-    return { ...a, status, submission: s && { ...s, late: isLate(s.submittedAt, a.dueAt) } };
+    // Marked missing by the teacher: still MISSING to the student (with the zero and note), not "handed in".
+    const status = s?.kind === "MISSING" ? "MISSING" : s?.gradedAt ? "GRADED" : s ? "SUBMITTED" : a.dueAt.getTime() < now ? "MISSING" : "TODO";
+    return { ...a, status, submission: s && { ...s, late: s.kind === "ONLINE" && isLate(s.submittedAt, a.dueAt) } };
   });
 }
 
@@ -246,16 +303,25 @@ export async function submit(schoolId: string, userId: string, studentId: string
   });
   if (!a) throw new AppError("NOT_FOUND", "Assignment not found.", 404);
 
-  const existing = await prisma.assignmentSubmission.findUnique({ where: { assignmentId_studentId: { assignmentId, studentId } }, select: { gradedAt: true } });
+  const existing = await prisma.assignmentSubmission.findUnique({ where: { assignmentId_studentId: { assignmentId, studentId } }, select: { id: true, gradedAt: true, body: true, link: true } });
   if (existing?.gradedAt) throw new AppError("CONFLICT", "This work has been graded, so it can't be changed.", 409);
-
-  const fields = { body: data.body, link: data.link ?? null, submittedAt: new Date() };
-  if (existing) {
-    // Guarded write: a grade landing after the check above must still win.
-    const { count } = await prisma.assignmentSubmission.updateMany({ where: { assignmentId, studentId, gradedAt: null }, data: fields });
-    if (!count) throw new AppError("CONFLICT", "This work has been graded, so it can't be changed.", 409);
-  } else {
-    await prisma.assignmentSubmission.create({ data: { schoolId, assignmentId, studentId, ...fields } }); // concurrent first hand-in: P2002 → 409
+  // Saving the same work again changes nothing, so an on-time hand-in can't turn late by accident.
+  if (existing && existing.body === data.body && existing.link === (data.link ?? null)) {
+    return (await studentAssignments(schoolId, userId, studentId)).find((x) => x.id === assignmentId)!;
   }
+
+  const fields = { body: data.body, link: data.link ?? null, submittedAt: new Date(), kind: "ONLINE" as const };
+  await prisma.$transaction(async (tx) => {
+    let submissionId: string;
+    if (existing) {
+      // Guarded write: a grade landing after the check above must still win.
+      const { count } = await tx.assignmentSubmission.updateMany({ where: { assignmentId, studentId, gradedAt: null }, data: fields });
+      if (!count) throw new AppError("CONFLICT", "This work has been graded, so it can't be changed.", 409);
+      submissionId = existing.id;
+    } else {
+      submissionId = (await tx.assignmentSubmission.create({ data: { schoolId, assignmentId, studentId, ...fields } })).id; // concurrent first hand-in: P2002 → 409
+    }
+    await publish(tx, "submission.received", { schoolId, submissionId });
+  });
   return (await studentAssignments(schoolId, userId, studentId)).find((x) => x.id === assignmentId)!; // same filter as above
 }

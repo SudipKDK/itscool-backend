@@ -10,6 +10,7 @@ import { SCHOOL_ADMIN } from "../../../config/roles.config.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
 import { isLinkedToStudent } from "../../student/services/student.service.js";
 import { attendanceRate as rate, countBy } from "./rate.js";
+import { excusesOn } from "./absence.service.js";
 import type { AttendanceStatus } from "../../../generated/prisma/client.js";
 import type { CorrectRecordInput, MarkRegisterInput } from "../validators/attendance.validator.js";
 
@@ -32,6 +33,41 @@ const taughtBy = (userId: string) => ({
   ],
 });
 
+/**
+ * Who takes the daily register: its class teacher; a section without one, any of its subject teachers; admins any.
+ * Others who teach the section can still read it (and its reports), so two teachers never submit the same day.
+ */
+async function registerOwner(db: Db, schoolId: string, userId: string, sectionId: string) {
+  if (await isSchoolAdmin(db, schoolId, userId)) return true;
+  const s = await db.section.findFirst({ where: { id: sectionId, schoolId }, select: { classTeacher: { select: { userId: true, isActive: true } } } });
+  if (s?.classTeacher?.isActive) return s.classTeacher.userId === userId;
+  return !!(await db.section.findFirst({ where: { id: sectionId, schoolId, ...taughtBy(userId) }, select: { id: true } }));
+}
+
+async function assertRegisterOwner(schoolId: string, userId: string, sectionId: string) {
+  if (!(await registerOwner(prisma, schoolId, userId, sectionId))) {
+    throw new AppError("FORBIDDEN", "Only this section's class teacher takes its daily register. You can view it.", 403);
+  }
+}
+
+/** Teachers can fill in or correct a register up to this many days back; older ones need an admin. */
+export const LATE_REGISTER_DAYS = 7;
+
+/**
+ * Why a register can't be taken that day (null when it can): Saturday, a school holiday, or (for teachers) too long ago.
+ * shortcut: Saturday is hard-coded as the weekly holiday (Nepal); store weekly off-days per school if that varies.
+ */
+async function registerClosed(schoolId: string, userId: string, day: string): Promise<string | null> {
+  const date = toDate(day);
+  if (date.getUTCDay() === 6) return "Saturday is the weekly holiday, so there's no register.";
+  const holiday = await prisma.holiday.findUnique({ where: { schoolId_date: { schoolId, date } }, select: { name: true } });
+  if (holiday) return `${holiday.name} is a school holiday, so there's no register.`;
+  if (Date.now() - date.getTime() > (LATE_REGISTER_DAYS + 1) * DAY_MS && !(await isSchoolAdmin(prisma, schoolId, userId))) {
+    return `Registers more than ${LATE_REGISTER_DAYS} days old can only be filled in or corrected by an admin.`;
+  }
+  return null;
+}
+
 /** Admins: any section. Teachers: sections they are class teacher of or teach a subject in. */
 export async function assertSectionAccess(schoolId: string, userId: string, sectionId: string, db: Db = prisma) {
   if (await isSchoolAdmin(db, schoolId, userId)) return;
@@ -39,7 +75,7 @@ export async function assertSectionAccess(schoolId: string, userId: string, sect
     where: { id: sectionId, schoolId, ...taughtBy(userId) },
     select: { id: true },
   });
-  if (!teaches) throw new AppError("FORBIDDEN", "You can only take attendance for sections you teach.", 403);
+  if (!teaches) throw new AppError("FORBIDDEN", "You don't have access to this section's register.", 403);
 }
 
 async function getSectionForDay(db: Db, schoolId: string, sectionId: string, day: string) {
@@ -99,23 +135,30 @@ export async function getRegister(schoolId: string, userId: string, sectionId: s
   ]);
 
   const recorded = new Map(session?.records.map((r) => [r.student.id, r]) ?? []);
+  const excuses = await excusesOn(schoolId, roster.map((e) => e.student.id), date);
   const students = roster.map((e) => ({
     ...e.student,
     rollNumber: e.rollNumber,
     enrolled: true,
     status: recorded.get(e.student.id)?.status ?? null,
     remark: recorded.get(e.student.id)?.remark ?? null,
+    // The family's approved absence request for this day, if any: the register suggests Excused with it.
+    excuse: excuses.get(e.student.id) ?? null,
   }));
   // Students recorded that day but no longer actively enrolled still show (history stays truthful),
   // flagged so clients leave them out of saves: markRegister only accepts enrolled students.
   const onRoster = new Set(roster.map((e) => e.student.id));
   for (const r of session?.records ?? []) {
-    if (!onRoster.has(r.student.id)) students.push({ ...r.student, rollNumber: null, enrolled: false, status: r.status, remark: r.remark });
+    if (!onRoster.has(r.student.id)) students.push({ ...r.student, rollNumber: null, enrolled: false, status: r.status, remark: r.remark, excuse: null });
   }
 
+  const [canTake, closedReason] = await Promise.all([registerOwner(prisma, schoolId, userId, sectionId), registerClosed(schoolId, userId, day)]);
   return {
     section: { id: section.id, name: section.name, grade: section.grade.name, academicYear: section.academicYear.name },
     date: day,
+    // Whether this user may fill it in, and if the day itself is closed, why (the UI shows it read-only).
+    canTake,
+    closedReason,
     status: !session ? "NOT_TAKEN" : session.submittedAt ? "SUBMITTED" : "DRAFT",
     submittedAt: session?.submittedAt ?? null,
     students,
@@ -127,6 +170,9 @@ export async function getRegister(schoolId: string, userId: string, sectionId: s
 export async function markRegister(schoolId: string, userId: string, sectionId: string, day: string, input: MarkRegisterInput) {
   assertNotFuture(day);
   await assertSectionAccess(schoolId, userId, sectionId);
+  await assertRegisterOwner(schoolId, userId, sectionId);
+  const closed = await registerClosed(schoolId, userId, day);
+  if (closed) throw new AppError("BAD_REQUEST", closed, 400);
 
   await serializable(async (tx) => {
     const { date } = await getSectionForDay(tx, schoolId, sectionId, day);
@@ -192,6 +238,9 @@ export async function correctRecord(
   input: CorrectRecordInput
 ) {
   await assertSectionAccess(schoolId, userId, sectionId);
+  await assertRegisterOwner(schoolId, userId, sectionId);
+  const closed = await registerClosed(schoolId, userId, day);
+  if (closed) throw new AppError("BAD_REQUEST", closed, 400);
   const date = toDate(day);
 
   await serializable(async (tx) => {
@@ -337,7 +386,7 @@ export async function studentReport(schoolId: string, userId: string, studentId:
       where: { schoolId, id: { in: enrollments.map((e) => e.sectionId) }, ...taughtBy(userId) },
       select: { id: true },
     });
-    if (!taught.length) throw new AppError("FORBIDDEN", "You can only view attendance for sections you teach.", 403);
+    if (!taught.length) throw new AppError("FORBIDDEN", "You don't have access to this student's attendance.", 403);
     sectionIds = taught.map((s) => s.id);
   }
 

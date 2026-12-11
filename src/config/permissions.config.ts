@@ -32,6 +32,8 @@ export const PERMISSION_CATALOG = {
   message: ["read", "send", "manage"],
   // The wording of automatic family messages (absence alerts, fee reminders, results).
   template: ["read", "update"],
+  // Enquiries hold families' contact details: admins only by default. Changes need student.create.
+  admission: ["list"],
 } as const satisfies Record<string, readonly string[]>;
 
 type PermissionResource = keyof typeof PERMISSION_CATALOG;

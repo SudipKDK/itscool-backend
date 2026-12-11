@@ -45,11 +45,16 @@ export async function overview(now = new Date()) {
 /** Per-school counts and admins for a set of schools, in a fixed number of queries. */
 async function enrich(schools: { id: string; name: string; createdAt: Date; suspendedAt: Date | null; suspendedReason: string | null }[]) {
   const ids = schools.map((s) => s.id);
-  const [students, teachers, members, activity, admins, subscriptions] = await Promise.all([
+  const [students, teachers, members, activity, logins, admins, subscriptions] = await Promise.all([
     prisma.student.groupBy({ by: ["schoolId"], where: { schoolId: { in: ids }, status: "ACTIVE" }, _count: { _all: true } }),
     prisma.teacher.groupBy({ by: ["schoolId"], where: { schoolId: { in: ids }, isActive: true }, _count: { _all: true } }),
     prisma.userRole.groupBy({ by: ["schoolId"], where: { schoolId: { in: ids } }, _count: { userId: true } }),
     prisma.auditLog.groupBy({ by: ["schoolId"], where: { schoolId: { in: ids } }, _max: { createdAt: true } }),
+    // Sign-ins and session refreshes (each page load) count too: reading a school changes nothing.
+    // shortcut: a member of several schools counts for each of them; track per-school sessions if that misleads.
+    prisma.$queryRaw<{ schoolId: string; at: Date }[]>`
+      SELECT ur."schoolId", max(u."lastSeenAt") AS at FROM "UserRole" ur JOIN "User" u ON u."id" = ur."userId"
+      WHERE ur."schoolId" = ANY(${ids}) AND u."lastSeenAt" IS NOT NULL GROUP BY ur."schoolId"`,
     prisma.userRole.findMany({
       where: { schoolId: { in: ids }, role: { name: SCHOOL_ADMIN } },
       select: { schoolId: true, user: { select: { id: true, email: true } } },
@@ -62,6 +67,10 @@ async function enrich(schools: { id: string; name: string; createdAt: Date; susp
   const teachersBy = toMap(teachers, (r) => r._count._all);
   const membersBy = toMap(members, (r) => r._count.userId);
   const lastBy = new Map(activity.flatMap((r) => (r.schoolId && r._max.createdAt ? [[r.schoolId, r._max.createdAt] as const] : [])));
+  for (const l of logins) {
+    const changed = lastBy.get(l.schoolId);
+    if (!changed || l.at > changed) lastBy.set(l.schoolId, l.at);
+  }
   return schools.map((s) => ({
     ...s,
     status: s.suspendedAt ? ("SUSPENDED" as const) : ("ACTIVE" as const),

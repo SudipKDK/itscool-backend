@@ -185,4 +185,48 @@ describe("Scheduling and enrollment rules", () => {
     const years = expectOk(await api("GET", "/academic/years", s.A));
     assert.equal(years.filter((y: any) => y.isCurrent).length, 1);
   });
+
+  it("setup rules: no overlaps, no case-only duplicates, no Saturday lessons, and every change audited", async () => {
+    const s = await setup();
+    const status = async (method: string, path: string, body?: unknown) => (await api(method, path, { ...s.A, body })).status;
+
+    // Years, terms and periods can't overlap; touching ends are fine.
+    assert.equal(await status("POST", "/academic/years", { name: "2026b", startDate: "2026-06-01", endDate: "2027-05-31" }), 400);
+    await s.post(`/academic/years/${s.year.id}/terms`, { name: "T1", startDate: "2026-01-01", endDate: "2026-04-30" });
+    assert.equal(await status("POST", `/academic/years/${s.year.id}/terms`, { name: "T2", startDate: "2026-04-15", endDate: "2026-08-31" }), 400);
+    assert.equal(await status("POST", `/academic/years/${s.year.id}/terms`, { name: "T2", startDate: "2026-04-30", endDate: "2026-08-31" }), 400, "end dates are inclusive");
+    assert.equal(await status("POST", `/academic/years/${s.year.id}/terms`, { name: "t1", startDate: "2026-05-01", endDate: "2026-08-31" }), 409);
+    const p1 = await s.post("/academic/periods", { name: "P1", startTime: "10:00", endTime: "10:45", sortOrder: 1 });
+    assert.equal(await status("POST", "/academic/periods", { name: "P2", startTime: "10:30", endTime: "11:15", sortOrder: 2 }), 400);
+    await s.post("/academic/periods", { name: "P2", startTime: "10:45", endTime: "11:30", sortOrder: 2 });
+
+    // Names differing only in capitals are duplicates; admission numbers are stored in capitals.
+    assert.equal(await status("POST", "/academic/subjects", { name: "MATH" }), 409);
+    assert.equal(await status("POST", "/academic/rooms", { name: "lab" }), 409);
+    assert.equal(await status("PATCH", `/academic/subjects/${s.math.id}`, { name: "math" }), 200, "renaming itself in another case is fine");
+    const kid = await s.post("/students", { firstName: "Asha", lastName: "Rai", admissionNumber: "adm-1" });
+    assert.equal(kid.admissionNumber, "ADM-1");
+    assert.equal(await status("POST", "/students", { firstName: "B", lastName: "C", admissionNumber: "ADM-1" }), 409);
+    assert.equal(await status("POST", "/students", { firstName: "B", lastName: "C", dateOfBirth: "2999-01-01" }), 400);
+
+    // Saturday is the weekly holiday.
+    assert.equal(await status("POST", "/academic/timetable", { classSubjectId: s.csA.id, dayOfWeek: "SATURDAY", periodId: p1.id }), 400);
+
+    // Family roles come with a linked record, not from the Members page.
+    const stranger = await registerUser();
+    assert.equal(await status("POST", "/members", { email: stranger.email, roleName: "GUARDIAN" }), 400);
+    assert.equal(await status("POST", "/members", { email: stranger.email, roleName: "STUDENT" }), 400);
+
+    // Setup changes leave an audit trail with before/after values.
+    const room = await s.post("/academic/rooms", { name: "Hall" });
+    expectOk(await api("PATCH", `/academic/rooms/${room.id}`, { ...s.A, body: { name: "Main hall" } }));
+    assert.equal(await status("DELETE", `/academic/rooms/${room.id}`), 204);
+    const trail = expectOk(await api("GET", `/audit-logs?entityId=${room.id}`, s.A));
+    assert.deepEqual(trail.map((l: any) => l.action).sort(), ["room.create", "room.delete", "room.update"]);
+    assert.equal(trail.find((l: any) => l.action === "room.update").oldValues.name, "Hall");
+    const actions = new Set(expectOk(await api("GET", "/audit-logs?pageSize=100", s.A)).map((l: any) => l.action));
+    for (const a of ["academic_year.create", "term.create", "subject.create", "grade.create", "section.create", "class_subject.add", "period.create"]) {
+      assert.ok(actions.has(a), `${a} is audited`);
+    }
+  });
 });

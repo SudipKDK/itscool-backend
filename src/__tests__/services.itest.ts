@@ -4,13 +4,13 @@
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { api, createSchool, expectOk, registerUser, startServer, stopServer, uniqueEmail } from "./helpers.js";
+import { api, createSchool, expectOk, registerUser, startServer, stopServer, uniqueEmail, schoolDay } from "./helpers.js";
 import { prisma } from "../lib/prisma.js";
 import { seedSuperAdmin } from "../seeding/rbac.seeding.js";
 import { drainOutbox } from "../worker/outbox.js";
 import { closeQueues } from "../lib/queue.js";
 
-const today = new Date().toISOString().slice(0, 10);
+const today = schoolDay();
 const y = new Date().getUTCFullYear();
 
 /** A school with a current year, two sections, a teacher of section A, and a student with a linked parent in each. */
@@ -152,6 +152,19 @@ describe("School services", () => {
     assert.ok(expectOk(await api("GET", "/notifications", s.asha.parent)).some((n: { type: string }) => n.type === "message.sent"));
     assert.ok(expectOk(await api("GET", "/notifications", s.T)).some((n: { type: string; title: string }) => n.type === "message.sent" && n.title === "Message from Maya Asha"));
     assert.equal(expectOk(await api("GET", "/messages/threads", s.A)).length, 1);
+
+    // The class teacher writes to every family in their class at once; each lands in that family's own conversation.
+    const sent = expectOk(await api("POST", "/messages/broadcast", { ...s.T, body: { sectionId: s.secA.id, body: "Sports day is Friday." } }), 201);
+    assert.deepEqual(sent, { sent: 1, skipped: 0 });
+    assert.equal(expectOk(await api("GET", "/messages/threads", s.asha.parent)).length, 1, "same conversation, not a new one");
+    assert.equal(expectOk(await api("GET", "/messages/threads", s.bina.parent)).length, 0);
+    const secB = (await api("GET", "/academic/sections", s.A)).body.data.find((x: { name: string }) => x.name === "B");
+    assert.equal((await api("POST", "/messages/broadcast", { ...s.T, body: { sectionId: secB.id, body: "Hi" } })).status, 403, "not their class");
+
+    // A guardian with only a phone number can't receive a message, so the school can't start one.
+    const phoneOnly = expectOk(await api("POST", "/students", { ...s.A, body: { firstName: "Dawa", lastName: "Rai", guardians: [{ relationship: "Father", isPrimary: true, guardian: { firstName: "Pema", lastName: "Rai", phone: "+977 9800000001" } }] } }), 201);
+    const unreachable = await api("POST", "/messages/threads", { ...s.A, body: { studentId: phoneOnly.id, guardianId: phoneOnly.guardians[0].guardian.id, body: "Hello" } });
+    assert.equal(unreachable.status, 400);
   });
 
   it("plans: a super admin's modules switch features on and off for the whole school", async () => {

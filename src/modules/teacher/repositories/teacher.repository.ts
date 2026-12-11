@@ -34,6 +34,8 @@ export async function listTeachers(schoolId: string, q: ListTeachersQuery) {
         { user: { email: { contains: q.search, mode: "insensitive" } } },
         { employeeId: { contains: q.search, mode: "insensitive" } },
         { designation: { contains: q.search, mode: "insensitive" } },
+        { firstName: { contains: q.search, mode: "insensitive" } },
+        { lastName: { contains: q.search, mode: "insensitive" } },
       ],
     }),
   };

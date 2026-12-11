@@ -149,6 +149,7 @@ async function ensurePortalAndExams(schoolId: string) {
         { label: "A", minPercent: 80, remark: "Excellent" },
         { label: "B", minPercent: 60, remark: "Good" },
         { label: "C", minPercent: 40, remark: "Satisfactory" },
+        { label: "NG", minPercent: 0, remark: "Not graded" },
       ],
     });
   }

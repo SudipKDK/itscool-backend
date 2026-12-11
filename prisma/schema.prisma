@@ -77,6 +77,7 @@ model User {
   email           String    @unique
   passwordHash    String
   emailVerifiedAt DateTime? // set by the verification link, or by a password reset (both prove inbox control)
+  lastSeenAt      DateTime? // last sign-in or session refresh: the platform's "last active" for a school
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
@@ -190,6 +191,8 @@ model Student {
   guardians   StudentGuardian[]
   attendance  AttendanceRecord[]
   examMarks   ExamMark[]
+  examRemarks ExamRemark[]
+  absenceRequests AbsenceRequest[]
   submissions AssignmentSubmission[]
   invoices    Invoice[]
   admission   Admission?
@@ -213,6 +216,11 @@ model Teacher {
   userId      String // Links back to the global User table
   employeeId  String? // School-specific employee number
   designation String? // e.g., "Senior Science Teacher"
+  // Shown instead of the login email where set; the teacher can edit these (and phone, qualifications) themselves.
+  firstName      String?
+  lastName       String?
+  phone          String?
+  qualifications String? // e.g. "M.Ed. (Mathematics), TU"
   isActive    Boolean  @default(true) // deactivate instead of deleting people
   joinedAt    DateTime @default(now())
   createdAt   DateTime @default(now())
@@ -482,6 +490,7 @@ model Guardian {
   user     User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
   students StudentGuardian[]
   threads  MessageThread[]
+  absenceRequests AbsenceRequest[]
 
   @@unique([schoolId, userId])
   @@index([schoolId, lastName, firstName])
@@ -635,6 +644,7 @@ model Announcement {
   title     String
   body      String
   audience  AnnouncementAudience
+  roles     String[]             @default([]) // who reads it (TEACHER, STUDENT, GUARDIAN); empty: everyone. Admins see all.
   gradeId   String?
   sectionId String?
   authorId  String?
@@ -692,6 +702,7 @@ model Exam {
   academicYear AcademicYear  @relation(fields: [academicYearId], references: [id], onDelete: NoAction)
   term         Term?         @relation(fields: [termId], references: [id], onDelete: SetNull)
   subjects     ExamSubject[]
+  remarks      ExamRemark[]
 
   @@unique([academicYearId, name])
   @@index([schoolId])
@@ -770,6 +781,7 @@ model AssignmentSubmission {
   points       Float?
   feedback     String?
   gradedAt     DateTime? // set once graded; the student can no longer change the submission
+  kind         SubmissionKind @default(ONLINE)
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -821,6 +833,7 @@ model FeeStructure {
   feeCategoryId  String
   label          String // "Term 1 tuition"; generation can pick labels
   amount         Int // paisa
+  ridersOnly     Boolean @default(false) // billed only to students on a transport route
 
   school       School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   academicYear AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: NoAction)
@@ -1246,4 +1259,58 @@ model SchoolSubscription {
   updatedAt DateTime @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+}
+
+/// The class teacher's word on a student for one exam: a remark and a conduct grade, printed on the report card.
+/// Editable until the exam is published, like marks.
+model ExamRemark {
+  id        String   @id @default(cuid())
+  schoolId  String
+  examId    String
+  studentId String
+  remark    String? // "Asha is attentive and helps classmates."
+  conduct   String? // one of CONDUCT_GRADES in the exam validator
+  updatedAt DateTime @updatedAt
+
+  exam    Exam    @relation(fields: [examId], references: [id], onDelete: Cascade)
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([examId, studentId])
+  @@index([schoolId])
+}
+
+enum AbsenceRequestStatus {
+  PENDING
+  APPROVED
+  DECLINED
+}
+
+/// A family tells the school ahead (or after) that their child will be away. The class teacher approves it,
+/// and the register then suggests Excused with the reason for those days.
+model AbsenceRequest {
+  id          String               @id @default(cuid())
+  schoolId    String
+  studentId   String
+  guardianId  String
+  fromDate    DateTime             @db.Date
+  toDate      DateTime             @db.Date
+  reason      String
+  status      AbsenceRequestStatus @default(PENDING)
+  decidedById String?
+  decidedAt   DateTime?
+  decisionNote String?
+  createdAt   DateTime             @default(now())
+
+  student  Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  guardian Guardian @relation(fields: [guardianId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId, status])
+  @@index([studentId, fromDate])
+}
+
+/// How work reached the teacher: handed in here, on paper (recorded by the teacher), or not at all (marked by the teacher).
+enum SubmissionKind {
+  ONLINE
+  PAPER
+  MISSING
 }
