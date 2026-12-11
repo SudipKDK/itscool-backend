@@ -65,5 +65,8 @@
   "allowScripts": {
     "@prisma/engines@7.10.0": true,
     "prisma@7.10.0": true
+  },
+  "overrides": {
+    "effect": "^3.22.1"
   }
 }
