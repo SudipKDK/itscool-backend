@@ -2,6 +2,7 @@ import { AppError } from "../../../utils/AppError.js";
 import { pageArgs, pageMeta } from "../../../utils/pagination.js";
 import { prisma, type Db } from "../../../lib/prisma.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
+import { confirmedUser } from "../../auth/services/accountSecurity.service.js";
 import { isPrismaError } from "../../../utils/prismaErrors.js";
 import type { Prisma } from "../../../generated/prisma/client.js";
 import type {
@@ -154,8 +155,7 @@ export async function unlinkGuardian(schoolId: string, studentId: string, guardi
  */
 export async function linkUser(schoolId: string, guardianId: string, email: string) {
   const { userId: previousUserId } = await getGuardian(schoolId, guardianId);
-  const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });
-  if (!user) throw new AppError("NOT_FOUND", `No account found for ${email}. They must register first.`, 404);
+  const user = await confirmedUser({ email });
   const role = await prisma.role.findUnique({ where: { schoolId_name: { schoolId, name: "GUARDIAN" } }, select: { id: true } });
   if (!role) throw new AppError("INTERNAL", "GUARDIAN role is missing for this school; run the seed.", 500);
 

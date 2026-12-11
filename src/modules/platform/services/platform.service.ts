@@ -8,6 +8,7 @@ import { prisma } from "../../../lib/prisma.js";
 import { SCHOOL_ADMIN } from "../../../config/roles.config.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
 import { addMemberToSchool, removeMemberRole } from "../../member/services/member.service.js";
+import { confirmedUser } from "../../auth/services/accountSecurity.service.js";
 import { createSchoolWithAdmin } from "../../school/repositories/school.repository.js";
 import { modulesFrom } from "../../../middleware/auth/requireModule.js";
 import { DEFAULT_MODULES, MODULES, PLANS, type ModuleId, type PlanId } from "../../../config/plans.config.js";
@@ -165,8 +166,7 @@ export async function removeAdmin(id: string, userId: string) {
  * first admin. The super admin is not added as a member.
  */
 export async function createSchool(data: { name: string; brandColor?: string | null; adminEmail: string }) {
-  const admin = await prisma.user.findUnique({ where: { email: data.adminEmail }, select: { id: true } });
-  if (!admin) throw new AppError("NOT_FOUND", "No account uses that email. Ask them to sign up first, then try again.", 404);
+  const admin = await confirmedUser({ email: data.adminEmail });
   const school = await createSchoolWithAdmin({ name: data.name, brandColor: data.brandColor, creatorUserId: admin.id });
   return getSchool(school.id);
 }

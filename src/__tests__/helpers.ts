@@ -63,13 +63,18 @@ export async function api(
 let seq = 0;
 export const uniqueEmail = (prefix = "user") => `${prefix}.${Date.now()}.${++seq}@test.local`;
 
-/** Register a user and return their access token, id and refresh cookie. */
-export async function registerUser(email = uniqueEmail()) {
+/**
+ * Register a user and return their access token, id and refresh cookie. The email counts as
+ * confirmed unless `confirmed: false`, since only confirmed accounts can be linked to a school.
+ */
+export async function registerUser(email = uniqueEmail(), { confirmed = true } = {}) {
   const res = await api("POST", "/auth/register", { body: { email, password: "Password123!" } });
   if (res.status !== 201) throw new Error(`register failed: ${JSON.stringify(res.body)}`);
+  const id = res.body.data.user.id as string;
+  if (confirmed) await prisma.user.update({ where: { id }, data: { emailVerifiedAt: new Date() } });
   return {
     email,
-    id: res.body.data.user.id as string,
+    id,
     token: res.body.data.accessToken as string,
     cookie: res.headers.get("set-cookie") ?? "",
   };

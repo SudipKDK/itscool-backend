@@ -7,6 +7,7 @@ import { isPrismaError } from "../../../utils/prismaErrors.js";
 import { pageMeta } from "../../../utils/pagination.js";
 import { prisma, serializable, type Db } from "../../../lib/prisma.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
+import { confirmedUser } from "../../auth/services/accountSecurity.service.js";
 import { enrollInTx } from "../../enrollment/services/enrollment.service.js";
 import { createGuardianInTx, linkInTx } from "../../guardian/services/guardian.service.js";
 import * as studentRepo from "../repositories/student.repository.js";
@@ -118,8 +119,7 @@ export async function getStudentTimetable(schoolId: string, userId: string, stud
 /** Give a student's registered account portal access: link it and grant the STUDENT role. */
 export async function linkStudentUser(schoolId: string, studentId: string, email: string) {
   const { userId: previousUserId } = await getStudentById(schoolId, studentId);
-  const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });
-  if (!user) throw new AppError("NOT_FOUND", `No account found for ${email}. They must register first.`, 404);
+  const user = await confirmedUser({ email });
   const role = await prisma.role.findUnique({ where: { schoolId_name: { schoolId, name: STUDENT } }, select: { id: true } });
   if (!role) throw new AppError("INTERNAL", "STUDENT role is missing for this school; run the seed.", 500);
 

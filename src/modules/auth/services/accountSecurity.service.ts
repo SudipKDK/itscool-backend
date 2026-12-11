@@ -100,6 +100,19 @@ export async function verifyEmail(raw: string): Promise<void> {
   await prisma.user.updateMany({ where: { id: userId, emailVerifiedAt: null }, data: { emailVerifiedAt: new Date() } });
 }
 
+/**
+ * The account to give school access to (member, teacher, guardian, student, school admin). Its email
+ * must be confirmed: anyone can register an address they don't own and wait for it to be invited.
+ */
+export async function confirmedUser(where: { email: string } | { id: string }): Promise<{ id: string; email: string }> {
+  const user = await prisma.user.findUnique({ where, select: { id: true, email: true, emailVerifiedAt: true } });
+  if (!user) throw new AppError("NOT_FOUND", `No account found${"email" in where ? ` for ${where.email}` : ""}. They must register first.`, 404);
+  if (!user.emailVerifiedAt) {
+    throw new AppError("EMAIL_NOT_VERIFIED", `${user.email} hasn't confirmed their email address yet. Ask them to open the confirmation link we emailed them, then try again.`, 409);
+  }
+  return { id: user.id, email: user.email };
+}
+
 // ─── Logins ──────────────────────────────────────────────────────────────────
 
 export async function recordLogin(e: { email: string; userId: string | null; success: boolean; reason?: string }): Promise<void> {

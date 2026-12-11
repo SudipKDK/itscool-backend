@@ -12,14 +12,18 @@ const authRouter = Router();
 
 // Brute-force protection on credential endpoints (on top of the global /api limiter), per IP,
 // shared across instances via Redis. Per-account lockout lives in accountSecurity.service.
-const credentialLimiter = redisLimiter('credentials', {
+const limits = {
   windowMs: 15 * 60_000,
   limit: env.NODE_ENV === 'test' ? 1_000 : 20,
   message: { success: false, error: { code: 'RATE_LIMITED', message: 'Too many attempts, try again later' } },
-}, { memoryFallback: true });
+};
+const credentialLimiter = redisLimiter('credentials', limits, { memoryFallback: true });
+// Only failed sign-ins count: a whole school signs in from one IP (its Wi-Fi), and counting
+// successes would lock everyone out after the 20th login of the morning.
+const loginLimiter = redisLimiter('login', { ...limits, skipSuccessfulRequests: true }, { memoryFallback: true });
 
 authRouter.post('/register', credentialLimiter, validate(registerSchema), authController.registerHandler);
-authRouter.post('/login', credentialLimiter, validate(loginSchema), authController.loginHandler);
+authRouter.post('/login', loginLimiter, validate(loginSchema), authController.loginHandler);
 authRouter.post('/refresh', authController.refreshHandler);
 authRouter.post('/logout', authController.logoutHandler);
 authRouter.post('/logout-all', requireAuth, authController.logoutAllHandler);

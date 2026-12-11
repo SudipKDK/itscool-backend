@@ -4,6 +4,7 @@ import { isPrismaError } from "../../../utils/prismaErrors.js";
 import { pageMeta } from "../../../utils/pagination.js";
 import { TEACHER } from "../../../config/roles.config.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
+import { confirmedUser } from "../../auth/services/accountSecurity.service.js";
 import * as teacherRepo from "../repositories/teacher.repository.js";
 import { listTeacherSections } from "../../classes/services/classes.service.js";
 import type { CreateTeacherInput, ListTeachersQuery, UpdateTeacherInput } from "../validators/teacher.validator.js";
@@ -26,13 +27,7 @@ function mapConflict(error: unknown, employeeId?: string | null): never {
  */
 export async function createTeacherProfile(schoolId: string, data: CreateTeacherInput) {
   const { userId, email, ...profile } = data;
-  const user = await prisma.user.findUnique({
-    where: userId ? { id: userId } : { email: email! },
-    select: { id: true },
-  });
-  if (!user) {
-    throw new AppError("NOT_FOUND", "No registered user found. They must create an account first.", 404);
-  }
+  const user = await confirmedUser(userId ? { id: userId } : { email: email! });
 
   const role = await prisma.role.findUnique({ where: { schoolId_name: { schoolId, name: TEACHER } }, select: { id: true } });
   if (!role) throw new AppError("INTERNAL", "TEACHER role is missing for this school; run the seed.", 500);

@@ -29,11 +29,13 @@ import { seedSuperAdmin } from "./rbac.seeding.js";
 const PASSWORD = "DemoPass2026!";
 const SCHOOL = "Demo Academy";
 
+// Confirmed even when the account already exists: only confirmed accounts can be linked to a school.
 async function user(email: string) {
-  return (
-    (await prisma.user.findUnique({ where: { email } })) ??
-    prisma.user.create({ data: { email, passwordHash: await hashPassword(PASSWORD) } })
-  );
+  return prisma.user.upsert({
+    where: { email },
+    update: { emailVerifiedAt: new Date() },
+    create: { email, passwordHash: await hashPassword(PASSWORD), emailVerifiedAt: new Date() },
+  });
 }
 
 async function main() {

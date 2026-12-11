@@ -7,14 +7,12 @@ import { prisma, serializable } from "../../../lib/prisma.js";
 import { SCHOOL_ADMIN } from "../../../config/roles.config.js";
 import { pageArgs, pageMeta } from "../../../utils/pagination.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
+import { confirmedUser } from "../../auth/services/accountSecurity.service.js";
 import type { Prisma } from "../../../generated/prisma/client.js";
 import type { AddMemberInput, ListMembersQuery } from "../validators/member.validator.js";
 
 export async function addMemberToSchool(schoolId: string, data: AddMemberInput) {
-  const user = await prisma.user.findUnique({ where: { email: data.email }, select: { id: true, email: true } });
-  if (!user) {
-    throw new AppError("NOT_FOUND", `No user found with email ${data.email}. They must register first.`, 404);
-  }
+  const user = await confirmedUser({ email: data.email });
 
   const role = await prisma.role.findUnique({
     where: { schoolId_name: { schoolId, name: data.roleName } },
