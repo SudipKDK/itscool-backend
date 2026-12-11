@@ -1,4 +1,4 @@
-# Weekly update PRs, grouped so they arrive as one PR per ecosystem; CI and Test run on each.
+# Weekly update PRs, grouped so they arrive as one PR per ecosystem; CI runs on each.
 version: 2
 updates:
     - package-ecosystem: github-actions
