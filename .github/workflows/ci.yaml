@@ -138,6 +138,13 @@ jobs:
                   only-fixed: true # fail only on findings an upgrade can fix
                   output-format: table
 
+            # The app database is still empty here (integration tests use <db>_test), so this applies every migration.
+            - name: migrations run from the image
+              run: |
+                  docker run --rm --network host \
+                    -e DATABASE_URL="postgresql://sudip:sudip123@localhost:5432/schoolmanagement?schema=public" \
+                    "$LOCAL_IMAGE" prisma migrate deploy --config prisma7.config.ts
+
             # Runs the image as production would (its env checks included). The bucket is the one the
             # integration tests created; SMTP is never contacted at startup. Throwaway CI-only values.
             - name: start backend container
