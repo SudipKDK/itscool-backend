@@ -17,10 +17,10 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 10
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
               with:
                   persist-credentials: false
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24 # same as the Dockerfile
                   cache: npm
@@ -38,16 +38,16 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 10
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
               with:
                   persist-credentials: false
                   fetch-depth: 0 # gitleaks scans the whole history
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24
             # Only what ships in the image; dev-only advisories are left to Dependabot.
             - run: npm audit --omit=dev --audit-level=high
-            - uses: gitleaks/gitleaks-action@v2
+            - uses: gitleaks/gitleaks-action@v3
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -57,10 +57,10 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 5
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
               with:
                   persist-credentials: false
-            - uses: actions/dependency-review-action@v4
+            - uses: actions/dependency-review-action@v5
               with:
                   fail-on-severity: high
 
@@ -93,11 +93,11 @@ jobs:
         env:
             LOCAL_IMAGE: backend:ci
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
               with:
                   persist-credentials: false
 
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24
                   cache: npm
@@ -122,7 +122,7 @@ jobs:
             - uses: docker/setup-buildx-action@v4
 
             - name: build image
-              uses: docker/build-push-action@v6
+              uses: docker/build-push-action@v7
               with:
                   context: .
                   load: true
@@ -186,7 +186,7 @@ jobs:
                   password: ${{ secrets.GITHUB_TOKEN }}
             - name: image metadata
               id: meta
-              uses: docker/metadata-action@v5
+              uses: docker/metadata-action@v6
               with:
                   images: ghcr.io/${{ github.repository }}
                   tags: |
@@ -195,7 +195,7 @@ jobs:
                       type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
             - name: push image
               if: github.event_name == 'push'
-              uses: docker/build-push-action@v6
+              uses: docker/build-push-action@v7
               with:
                   context: .
                   push: true
