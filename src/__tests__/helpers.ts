@@ -63,13 +63,18 @@ export async function api(
 let seq = 0;
 export const uniqueEmail = (prefix = "user") => `${prefix}.${Date.now()}.${++seq}@test.local`;
 
-/** Register a user and return their access token, id and refresh cookie. */
-export async function registerUser(email = uniqueEmail()) {
+/**
+ * Register a user and return their access token, id and refresh cookie. The email counts as
+ * confirmed unless `confirmed: false`, since only confirmed accounts can be linked to a school.
+ */
+export async function registerUser(email = uniqueEmail(), { confirmed = true } = {}) {
   const res = await api("POST", "/auth/register", { body: { email, password: "Password123!" } });
   if (res.status !== 201) throw new Error(`register failed: ${JSON.stringify(res.body)}`);
+  const id = res.body.data.user.id as string;
+  if (confirmed) await prisma.user.update({ where: { id }, data: { emailVerifiedAt: new Date() } });
   return {
     email,
-    id: res.body.data.user.id as string,
+    id,
     token: res.body.data.accessToken as string,
     cookie: res.headers.get("set-cookie") ?? "",
   };
@@ -106,4 +111,16 @@ export async function racedAgainst<T>(change: (tx: Db) => Promise<unknown>, requ
     { timeout: 10_000 }
   );
   return pending;
+}
+
+/** The date n school days before today, as YYYY-MM-DD. Saturdays are skipped: there are no registers then. */
+export function schoolDay(n = 0): string {
+  const d = new Date();
+  d.setUTCHours(0, 0, 0, 0);
+  if (d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
+  for (let left = n; left > 0; ) {
+    d.setUTCDate(d.getUTCDate() - 1);
+    if (d.getUTCDay() !== 6) left--;
+  }
+  return d.toISOString().slice(0, 10);
 }

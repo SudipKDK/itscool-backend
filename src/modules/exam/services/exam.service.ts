@@ -18,6 +18,7 @@ import type {
   CreateExamInput,
   GradingScaleInput,
   SaveMarksInput,
+  SaveRemarksInput,
   UpdateExamInput,
   UpdateExamSubjectInput,
 } from "../validators/exam.validator.js";
@@ -320,6 +321,52 @@ export async function publishExam(schoolId: string, examId: string) {
   });
 }
 
+// ─── Class teacher's remarks ─────────────────────────────────────────────────
+
+/** The section's class teacher (an active one) writes remarks and conduct; grade.publish (admins) too. */
+async function canWriteRemarks(schoolId: string, userId: string, sectionId: string) {
+  const own = await prisma.section.findFirst({ where: { id: sectionId, schoolId, classTeacher: { userId, isActive: true } }, select: { id: true } });
+  return !!own || (await hasPermission(schoolId, userId, "grade.publish"));
+}
+
+/** Every active student of the section with their remark and conduct grade for this exam. */
+export async function getRemarks(schoolId: string, userId: string, examId: string, sectionId: string) {
+  const exam = await getExamRow(schoolId, examId);
+  const [enrolled, remarks, canEdit] = await Promise.all([
+    prisma.enrollment.findMany({
+      where: { schoolId, sectionId, status: "ACTIVE", academicYearId: exam.academicYearId },
+      select: { rollNumber: true, student: { select: { id: true, firstName: true, lastName: true } } },
+    }),
+    prisma.examRemark.findMany({ where: { schoolId, examId, student: { enrollments: { some: { sectionId, status: "ACTIVE" } } } }, select: { studentId: true, remark: true, conduct: true } }),
+    canWriteRemarks(schoolId, userId, sectionId),
+  ]);
+  if (!enrolled.length) throw new AppError("NOT_FOUND", "No students in that section for this exam's year.", 404);
+  const byStudent = new Map(remarks.map((r) => [r.studentId, r]));
+  return {
+    exam: { id: exam.id, name: exam.name, publishedAt: exam.publishedAt },
+    canEdit: canEdit && !exam.publishedAt,
+    students: enrolled
+      .map((e) => ({ id: e.student.id, name: `${e.student.firstName} ${e.student.lastName}`, rollNumber: e.rollNumber, remark: byStudent.get(e.student.id)?.remark ?? null, conduct: byStudent.get(e.student.id)?.conduct ?? null }))
+      .sort((a, b) => (a.rollNumber ?? "~").localeCompare(b.rollNumber ?? "~", undefined, { numeric: true }) || a.name.localeCompare(b.name)),
+  };
+}
+
+export async function saveRemarks(schoolId: string, userId: string, examId: string, { sectionId, remarks }: SaveRemarksInput) {
+  if (!(await canWriteRemarks(schoolId, userId, sectionId))) throw new AppError("FORBIDDEN", "Only this class's class teacher writes its report-card remarks.", 403);
+  return prisma.$transaction(async (tx) => {
+    const exam = await getExamRow(schoolId, examId, tx);
+    if (exam.publishedAt) throw new AppError("CONFLICT", "This exam is published, so its remarks are locked.", 409);
+    const inSection = await tx.enrollment.count({ where: { schoolId, sectionId, status: "ACTIVE", academicYearId: exam.academicYearId, studentId: { in: remarks.map((r) => r.studentId) } } });
+    if (inSection !== remarks.length) throw new AppError("BAD_REQUEST", "Some of those students aren't in this class.", 400);
+    for (const r of remarks) {
+      const data = { remark: r.remark ?? null, conduct: r.conduct ?? null };
+      await tx.examRemark.upsert({ where: { examId_studentId: { examId, studentId: r.studentId } }, update: data, create: { schoolId, examId, studentId: r.studentId, ...data } });
+    }
+    await recordAudit({ schoolId, action: "exam.remarks", entityType: "Exam", entityId: examId, newValues: { sectionId, count: remarks.length } }, tx);
+    return { saved: remarks.length };
+  });
+}
+
 // ─── Results ─────────────────────────────────────────────────────────────────
 
 /** Section result sheet: every student's subject marks, total, percentage, band and rank. */
@@ -383,6 +430,9 @@ export async function studentResults(schoolId: string, userId: string, studentId
       marks: { where: { studentId }, select: { marks: true, remark: true } },
     },
   });
+  const teacherRemarks = new Map(
+    (await prisma.examRemark.findMany({ where: { schoolId, studentId, examId: { in: [...new Set(examSubjects.map((e) => e.exam.id))] } }, select: { examId: true, remark: true, conduct: true } })).map((r) => [r.examId, r])
+  );
 
   const byExam = new Map<string, typeof examSubjects>();
   for (const es of examSubjects) byExam.set(es.exam.id, [...(byExam.get(es.exam.id) ?? []), es]);
@@ -414,6 +464,8 @@ export async function studentResults(schoolId: string, userId: string, studentId
           .sort((a, b) => a.name.localeCompare(b.name)),
         ...summary,
         band: bandFor(summary.percent, bands)?.label ?? null,
+        classTeacherRemark: teacherRemarks.get(exam.id)?.remark ?? null,
+        conduct: teacherRemarks.get(exam.id)?.conduct ?? null,
         rank: sheet?.students.find((s) => s.student.id === studentId)?.rank ?? null,
         outOf: sheet?.students.filter((s) => s.rank !== null).length ?? null,
       };
@@ -453,6 +505,8 @@ export async function reportCardPdf(schoolId: string, userId: string, studentId:
     passed: card.passed,
     rank: card.rank,
     outOf: card.outOf,
+    classTeacherRemark: card.classTeacherRemark,
+    conduct: card.conduct,
     scale,
   });
   const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");

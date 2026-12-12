@@ -13,6 +13,8 @@ import {
   idParams,
   listExamsSchema,
   resultsSchema,
+  remarksSchema,
+  saveRemarksSchema,
   saveMarksSchema,
   updateExamSchema,
   updateExamSubjectSchema,
@@ -46,6 +48,12 @@ examRouter.post("/:id/publish", authorize("grade.publish"), validate(idParams), 
   send(res, await svc.publishExam(req.schoolId!, req.params.id as string)));
 examRouter.get("/:id/results", authorize("grade.list"), validate(resultsSchema), async (req, res) =>
   send(res, await svc.sectionResults(req.schoolId!, req.params.id as string, req.query.sectionId as string)));
+
+// The class teacher's remark and conduct grade per student (printed on report cards).
+examRouter.get("/:id/remarks", authorize("grade.list"), validate(remarksSchema), async (req, res) =>
+  send(res, await svc.getRemarks(req.schoolId!, req.user!.id, req.params.id as string, req.query.sectionId as string)));
+examRouter.put("/:id/remarks", authorize("grade.update"), validate(saveRemarksSchema), async (req, res) =>
+  send(res, await svc.saveRemarks(req.schoolId!, req.user!.id, req.params.id as string, req.body)));
 
 examRouter.post("/:id/subjects", authorize("grade.publish"), validate(addExamSubjectsSchema), async (req, res) =>
   send(res, await svc.addSubjects(req.schoolId!, req.params.id as string, req.body), 201));

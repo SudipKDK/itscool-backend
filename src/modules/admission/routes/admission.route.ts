@@ -8,7 +8,7 @@ import { idParams } from "../../../utils/validators.js";
 import { createAdmissionSchema, enrolSchema, listAdmissionsSchema, updateAdmissionSchema } from "../validators/admission.validator.js";
 import * as svc from "../services/admission.service.js";
 
-// Admissions use the student permissions: viewing needs student.list, changing needs student.create.
+// Viewing needs admission.list (not student.list: teachers have that); changing needs student.create.
 export const admissionRouter = Router();
 admissionRouter.use(requireAuth, requireSchool);
 

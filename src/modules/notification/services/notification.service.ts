@@ -170,6 +170,56 @@ export async function notifySubmissionGraded(db: Db, e: DomainEvents["submission
   return [];
 }
 
+/** A hand-in: in-app note to the subject's teacher (one per hand-in, so an edited one notifies again). */
+export async function notifySubmissionReceived(db: Db, e: DomainEvents["submission.received"]): Promise<string[]> {
+  const s = await db.assignmentSubmission.findFirst({
+    where: { id: e.submissionId, schoolId: e.schoolId },
+    select: {
+      submittedAt: true,
+      student: { select: { firstName: true, lastName: true } },
+      assignment: { select: { id: true, title: true, dueAt: true, classSubject: { select: { teacher: { select: { userId: true, isActive: true } } } } } },
+    },
+  });
+  const teacher = s?.assignment.classSubject.teacher;
+  if (!s || !teacher?.isActive) return [];
+  const late = s.submittedAt > s.assignment.dueAt ? " (late)" : "";
+  await db.notification.createMany({
+    data: [{
+      schoolId: e.schoolId,
+      userId: teacher.userId,
+      type: "submission.received",
+      title: `Handed in: ${s.assignment.title}`,
+      body: `${s.student.firstName} ${s.student.lastName} handed in their work${late}.`,
+      data: { assignmentId: s.assignment.id },
+      dedupeKey: `submission.received:${e.submissionId}:${s.submittedAt.getTime()}`,
+    }],
+    skipDuplicates: true,
+  });
+  return []; // in-app only
+}
+
+/** Work sent back for changes: in-app note to the student, with the teacher's comment. */
+export async function notifySubmissionReturned(db: Db, e: DomainEvents["submission.returned"]): Promise<string[]> {
+  const s = await db.assignmentSubmission.findFirst({
+    where: { id: e.submissionId, schoolId: e.schoolId },
+    select: { updatedAt: true, feedback: true, studentId: true, student: { select: { userId: true } }, assignment: { select: { id: true, title: true } } },
+  });
+  if (!s?.student.userId) return [];
+  await db.notification.createMany({
+    data: [{
+      schoolId: e.schoolId,
+      userId: s.student.userId,
+      type: "submission.returned",
+      title: `Returned for changes: ${s.assignment.title}`,
+      body: s.feedback ? `Your teacher says: ${s.feedback}` : "Your teacher has asked you to change your work and hand it in again.",
+      data: { studentId: s.studentId, assignmentId: s.assignment.id },
+      dedupeKey: `submission.returned:${e.submissionId}:${s.updatedAt.getTime()}`,
+    }],
+    skipDuplicates: true,
+  });
+  return [];
+}
+
 /** Guardians of an invoice's student, by their preferences (in-app and/or email). */
 async function notifyFamilyAboutInvoice(
   db: Db,
@@ -390,4 +440,64 @@ export async function updateMyPreferences(schoolId: string, userId: string, data
   await getMyPreferences(schoolId, userId);
   await prisma.guardian.updateMany({ where: { schoolId, userId }, data });
   return getMyPreferences(schoolId, userId);
+}
+
+const fmtDay = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const span = (from: Date, to: Date) => (from.getTime() === to.getTime() ? fmtDay(from) : `${fmtDay(from)} – ${fmtDay(to)}`);
+
+/** A family asked for an absence: in-app note to the class teacher of the child's current class. */
+export async function notifyAbsenceRequested(db: Db, e: DomainEvents["absence.requested"]): Promise<string[]> {
+  const r = await db.absenceRequest.findFirst({
+    where: { id: e.requestId, schoolId: e.schoolId },
+    select: {
+      fromDate: true,
+      toDate: true,
+      reason: true,
+      student: {
+        select: {
+          firstName: true,
+          lastName: true,
+          enrollments: { where: { status: "ACTIVE", academicYear: { isCurrent: true } }, take: 1, select: { section: { select: { classTeacher: { select: { userId: true, isActive: true } } } } } },
+        },
+      },
+    },
+  });
+  const teacher = r?.student.enrollments[0]?.section.classTeacher;
+  if (!r || !teacher?.isActive) return [];
+  await db.notification.createMany({
+    data: [{
+      schoolId: e.schoolId,
+      userId: teacher.userId,
+      type: "absence.requested",
+      title: `Absence request: ${r.student.firstName} ${r.student.lastName}`,
+      body: `${span(r.fromDate, r.toDate)}. ${r.reason}`,
+      data: { requestId: e.requestId },
+      dedupeKey: `absence.requested:${e.requestId}`,
+    }],
+    skipDuplicates: true,
+  });
+  return [];
+}
+
+/** The school answered: in-app note to the guardian who asked. */
+export async function notifyAbsenceDecided(db: Db, e: DomainEvents["absence.decided"]): Promise<string[]> {
+  const r = await db.absenceRequest.findFirst({
+    where: { id: e.requestId, schoolId: e.schoolId },
+    select: { status: true, fromDate: true, toDate: true, decisionNote: true, student: { select: { firstName: true } }, guardian: { select: { userId: true } } },
+  });
+  if (!r?.guardian.userId || r.status === "PENDING") return [];
+  const ok = r.status === "APPROVED";
+  await db.notification.createMany({
+    data: [{
+      schoolId: e.schoolId,
+      userId: r.guardian.userId,
+      type: "absence.decided",
+      title: `${r.student.firstName}'s absence ${ok ? "approved" : "not approved"}`,
+      body: `${span(r.fromDate, r.toDate)}.${r.decisionNote ? ` ${r.decisionNote}` : ""}`,
+      data: { requestId: e.requestId },
+      dedupeKey: `absence.decided:${e.requestId}`,
+    }],
+    skipDuplicates: true,
+  });
+  return [];
 }

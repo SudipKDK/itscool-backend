@@ -153,4 +153,28 @@ describe("Finance", () => {
     assert.deepEqual(byStudent, { sent: 0, skipped: 1 }, "a student's unpaid invoices; void ones are never picked up");
     assert.equal((await api("POST", "/finance/invoices/reminders", { token: teacher.token, school: schoolId, body: { invoiceIds: ids } })).status, 403);
   });
+
+  it("bills transport only to students who ride a route, and previews before issuing", async () => {
+    const { admin, schoolId } = await createSchool("Riders");
+    const A = { token: admin.token, school: schoolId };
+    const post = async (path: string, body: unknown, status = 201) => expectOk(await api("POST", path, { ...A, body }), status);
+    const y = await post("/academic/years", { name: `${year}`, startDate: `${year - 1}-01-01`, endDate: `${year + 1}-12-31`, isCurrent: true });
+    const g = await post("/academic/grades", { name: "Grade 7", level: 7 });
+    const sec = await post("/academic/sections", { gradeId: g.id, academicYearId: y.id, name: "A" });
+    const rider = await post("/students", { firstName: "Ram", lastName: "Bus", enrollment: { sectionId: sec.id } });
+    const walker = await post("/students", { firstName: "Sita", lastName: "Walk", enrollment: { sectionId: sec.id } });
+    const tuition = await post("/finance/categories", { name: "Tuition" });
+    const bus = await post("/finance/categories", { name: "Transport" });
+    await post("/finance/structures", { academicYearId: y.id, gradeId: g.id, feeCategoryId: tuition.id, label: "Term 1 tuition", amount: 1_000_000 });
+    await post("/finance/structures", { academicYearId: y.id, gradeId: g.id, feeCategoryId: bus.id, label: "Term 1 bus", amount: 300_000, ridersOnly: true });
+    const route = await post("/transport/routes", { name: "North", vehicleNumber: "BA 1 KHA 1", capacity: 30, driverName: "Hari", stops: [{ name: "Chowk", time: "07:30" }] });
+    await post(`/transport/routes/${route.id}/riders`, { studentId: rider.id, stopId: route.stops[0].id });
+
+    const batch = { academicYearId: y.id, gradeIds: [g.id], title: "Term 1", dueDate: inDays(30) };
+    assert.deepEqual(await post("/finance/invoices/generate/preview", batch, 200), { students: 2, total: 2_300_000, skipped: 0 });
+    assert.equal(expectOk(await api("GET", `/finance/invoices?academicYearId=${y.id}`, A)).length, 0, "a preview issues nothing");
+    assert.deepEqual(await post("/finance/invoices/generate", batch), { created: 2, skipped: 0 });
+    const total = async (id: string) => expectOk(await api("GET", `/finance/invoices?studentId=${id}`, A))[0].charges;
+    assert.deepEqual([await total(rider.id), await total(walker.id)], [1_300_000, 1_000_000]);
+  });
 });

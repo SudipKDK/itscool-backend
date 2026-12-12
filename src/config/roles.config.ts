@@ -39,6 +39,10 @@ export const DEFAULT_ROLES: Record<string, PermissionString[]> = {
     "grade.update",
     "announcement.read",
     "announcement.list",
+    // Class teachers post to their own class; the service limits teachers to that, and to their own notices.
+    "announcement.create",
+    "announcement.update",
+    "announcement.delete",
     "assignment.read",
     "assignment.list",
     "assignment.create",

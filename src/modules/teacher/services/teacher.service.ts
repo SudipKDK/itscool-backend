@@ -4,9 +4,10 @@ import { isPrismaError } from "../../../utils/prismaErrors.js";
 import { pageMeta } from "../../../utils/pagination.js";
 import { TEACHER } from "../../../config/roles.config.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
+import { confirmedUser } from "../../auth/services/accountSecurity.service.js";
 import * as teacherRepo from "../repositories/teacher.repository.js";
 import { listTeacherSections } from "../../classes/services/classes.service.js";
-import type { CreateTeacherInput, ListTeachersQuery, UpdateTeacherInput } from "../validators/teacher.validator.js";
+import type { CreateTeacherInput, ListTeachersQuery, UpdateMeInput, UpdateTeacherInput } from "../validators/teacher.validator.js";
 import type { ListSectionsQuery } from "../../classes/validators/classes.validator.js";
 
 function mapConflict(error: unknown, employeeId?: string | null): never {
@@ -26,13 +27,7 @@ function mapConflict(error: unknown, employeeId?: string | null): never {
  */
 export async function createTeacherProfile(schoolId: string, data: CreateTeacherInput) {
   const { userId, email, ...profile } = data;
-  const user = await prisma.user.findUnique({
-    where: userId ? { id: userId } : { email: email! },
-    select: { id: true },
-  });
-  if (!user) {
-    throw new AppError("NOT_FOUND", "No registered user found. They must create an account first.", 404);
-  }
+  const user = await confirmedUser(userId ? { id: userId } : { email: email! });
 
   const role = await prisma.role.findUnique({ where: { schoolId_name: { schoolId, name: TEACHER } }, select: { id: true } });
   if (!role) throw new AppError("INTERNAL", "TEACHER role is missing for this school; run the seed.", 500);
@@ -108,7 +103,7 @@ export async function updateTeacher(schoolId: string, teacherId: string, data: U
           action: "teacher.update",
           entityType: "Teacher",
           entityId: teacherId,
-          oldValues: { employeeId: before.employeeId, designation: before.designation, isActive: before.isActive },
+          oldValues: { employeeId: before.employeeId, designation: before.designation, isActive: before.isActive, firstName: before.firstName, lastName: before.lastName, phone: before.phone },
           newValues: data,
         },
         tx
@@ -118,4 +113,17 @@ export async function updateTeacher(schoolId: string, teacherId: string, data: U
   } catch (error) {
     mapConflict(error, data.employeeId);
   }
+}
+
+/** A teacher edits their own name, phone and qualifications (not their employment details). */
+export async function updateMyProfile(schoolId: string, userId: string, data: UpdateMeInput) {
+  const me = await getMyTeacherProfile(schoolId, userId);
+  return prisma.$transaction(async (tx) => {
+    const teacher = await teacherRepo.updateTeacher(tx, schoolId, me.id, data);
+    await recordAudit(
+      { schoolId, action: "teacher.update_self", entityType: "Teacher", entityId: me.id, oldValues: { firstName: me.firstName, lastName: me.lastName, phone: me.phone, qualifications: me.qualifications }, newValues: data },
+      tx
+    );
+    return teacher;
+  });
 }

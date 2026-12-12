@@ -20,6 +20,8 @@ export type ReportCardPdfData = {
   passed: boolean | null;
   rank: number | null;
   outOf: number | null;
+  classTeacherRemark?: string | null;
+  conduct?: string | null;
   scale: Band[];
 };
 
@@ -111,7 +113,7 @@ export function renderReportCard(d: ReportCardPdfData, now = new Date()): Promis
     color: (i) => (i === 5 && d.passed === false ? FAIL : INK),
   });
 
-  // Summary and grading scale stay together above the footer; start a page if they would reach it.
+  // Summary, teacher remark and grading scale stay together above the footer; start a page if they would reach it.
   const footY = doc.page.height - doc.page.margins.bottom - 24;
   const summary = [
     `Percentage: ${d.percent === null ? "—" : `${d.percent}%`}`,
@@ -123,10 +125,25 @@ export function renderReportCard(d: ReportCardPdfData, now = new Date()): Promis
   const summaryH = doc.font("bold").fontSize(11).heightOfString(summary, { width });
   const labelH = doc.font("regular").fontSize(8).heightOfString("GRADING SCALE", { width });
   const legendH = d.scale.length ? 14 + labelH + doc.fontSize(9).heightOfString(legend, { width }) : 0;
-  if (doc.y + 14 + summaryH + legendH > footY - 12) doc.addPage();
+  const conductH = d.conduct ? doc.font("bold").fontSize(10).heightOfString(`Conduct: ${d.conduct}`, { width }) : 0;
+  const remarkH = d.classTeacherRemark ? 6 + labelH + doc.font("regular").fontSize(10).heightOfString(d.classTeacherRemark, { width }) : 0;
+  const teacherH = conductH || remarkH ? 14 + conductH + remarkH : 0;
+  if (doc.y + 14 + summaryH + teacherH + legendH > footY - 12) doc.addPage();
   doc.y += 14;
   doc.fillColor(INK).font("bold").fontSize(11).text(summary, left, doc.y, { width });
 
+  // The class teacher's word
+  if (d.conduct || d.classTeacherRemark) {
+    doc.y += 14;
+    if (d.conduct) doc.fillColor(INK).font("bold").fontSize(10).text(`Conduct: ${d.conduct}`, left, doc.y, { width });
+    if (d.classTeacherRemark) {
+      doc.y += 6;
+      doc.fillColor(MUTED).font("regular").fontSize(8).text("CLASS TEACHER'S REMARK", left, doc.y, { width });
+      doc.fillColor(INK).fontSize(10).text(d.classTeacherRemark, { width });
+    }
+  }
+
+  // Grading scale legend
   if (d.scale.length) {
     doc.y += 14;
     doc.fillColor(MUTED).font("regular").fontSize(8).text("GRADING SCALE", left, doc.y, { width });

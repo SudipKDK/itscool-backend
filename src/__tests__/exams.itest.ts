@@ -48,7 +48,8 @@ describe("Exams and results", () => {
     const G = { token: parent.token, school: schoolId };
 
     // Admin: grading scale and exam with every subject of 6A.
-    expectOk(await api("PUT", "/exams/grading-scale", { ...A, body: { bands: [{ label: "A", minPercent: 80 }, { label: "B", minPercent: 60 }, { label: "C", minPercent: 40 }] } }));
+    assert.equal((await api("PUT", "/exams/grading-scale", { ...A, body: { bands: [{ label: "A", minPercent: 80 }, { label: "C", minPercent: 40 }] } })).status, 400, "needs a band from 0%");
+    expectOk(await api("PUT", "/exams/grading-scale", { ...A, body: { bands: [{ label: "A", minPercent: 80 }, { label: "B", minPercent: 60 }, { label: "C", minPercent: 40 }, { label: "NG", minPercent: 0 }] } }));
     const exam = await post("/exams", { academicYearId: y.id, name: "Mid-term" });
     assert.equal((await api("POST", "/exams", { ...A, body: { academicYearId: y.id, name: "Mid-term" } })).status, 409);
     assert.deepEqual(await post(`/exams/${exam.id}/subjects`, { sectionIds: [section.id], maxMarks: 100, passMarks: 40 }), { added: 2, skipped: 0 });
@@ -80,6 +81,17 @@ describe("Exams and results", () => {
     const change = audit.find((l: any) => l.action === "exam_mark.update");
     assert.deepEqual([change.oldValues.marks, change.newValues.marks], [70, 72]);
 
+    // The class teacher (Maths here) writes remarks and conduct; the Science teacher can read them but not write.
+    expectOk(await api("PATCH", `/academic/sections/${section.id}`, { ...A, body: { classTeacherId: tMaths.id } }));
+    const remarks = expectOk(await api("GET", `/exams/${exam.id}/remarks?sectionId=${section.id}`, TM));
+    assert.deepEqual([remarks.canEdit, remarks.students.length], [true, 3]);
+    assert.equal(expectOk(await api("GET", `/exams/${exam.id}/remarks?sectionId=${section.id}`, TS)).canEdit, false);
+    const remarkBody = { sectionId: section.id, remarks: [{ studentId: asha.id, remark: "Attentive and kind.", conduct: "Excellent" }] };
+    assert.equal((await api("PUT", `/exams/${exam.id}/remarks`, { ...TS, body: remarkBody })).status, 403);
+    assert.equal((await api("PUT", `/exams/${exam.id}/remarks`, { ...TM, body: { ...remarkBody, remarks: [{ studentId: asha.id, conduct: "Great" }] } })).status, 400);
+    expectOk(await api("PUT", `/exams/${exam.id}/remarks`, { ...TM, body: remarkBody }));
+    assert.equal((await api("GET", `/exams/${exam.id}/remarks?sectionId=${section.id}`, G)).status, 403, "families see only their own, on the card");
+
     // Before publishing, the family sees nothing; staff see the draft.
     assert.deepEqual(expectOk(await api("GET", `/students/${asha.id}/results`, G)), []);
     assert.equal(expectOk(await api("GET", `/students/${asha.id}/results`, A))[0].exam.publishedAt, null);
@@ -106,7 +118,7 @@ describe("Exams and results", () => {
     const results = expectOk(await api("GET", `/exams/${exam.id}/results?sectionId=${section.id}`, A));
     assert.deepEqual(
       results.students.map((r: any) => [r.student.name, r.total, r.percent, r.band, r.rank, r.passed]),
-      [["Asha Rai", 170, 85, "A", 1, true], ["Bikash Shah", 142, 71, "B", 2, true], ["Chandra KC", 35, 17.5, null, 3, false]]
+      [["Asha Rai", 170, 85, "A", 1, true], ["Bikash Shah", 142, 71, "B", 2, true], ["Chandra KC", 35, 17.5, "NG", 3, false]]
     );
 
     // The guardian is notified and sees the published report card, with rank in class.
@@ -117,6 +129,8 @@ describe("Exams and results", () => {
     assert.equal(card.exam.name, "Mid-term");
     assert.deepEqual([card.total, card.max, card.percent, card.band, card.rank, card.outOf, card.passed], [170, 200, 85, "A", 1, 3, true]);
     assert.deepEqual(card.subjects.map((s: any) => [s.name, s.marks, s.band]), [["Maths", 90, "A"], ["Science", 80, "A"]]);
+    assert.deepEqual([card.conduct, card.classTeacherRemark], ["Excellent", "Attentive and kind."]);
+    assert.equal((await api("PUT", `/exams/${exam.id}/remarks`, { ...TM, body: remarkBody })).status, 409, "locked once published");
     // ...and downloads it as a PDF.
     const pdf = await api("GET", pdfPath, G);
     assert.equal(pdf.status, 200);

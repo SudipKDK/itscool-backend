@@ -66,7 +66,7 @@ export const deletePeriod = (schoolId: string, id: string) => prisma.period.dele
 
 const sectionListInclude = {
   grade: { select: { id: true, name: true, level: true } },
-  academicYear: { select: { id: true, name: true, isCurrent: true } },
+  academicYear: { select: { id: true, name: true, isCurrent: true, startDate: true } },
   classTeacher: teacherSummary,
   room: { select: { id: true, name: true } },
   _count: { select: { enrollments: { where: { status: "ACTIVE" } } } },

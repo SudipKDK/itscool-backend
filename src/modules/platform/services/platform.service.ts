@@ -8,6 +8,7 @@ import { prisma } from "../../../lib/prisma.js";
 import { SCHOOL_ADMIN } from "../../../config/roles.config.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
 import { addMemberToSchool, removeMemberRole } from "../../member/services/member.service.js";
+import { confirmedUser } from "../../auth/services/accountSecurity.service.js";
 import { createSchoolWithAdmin } from "../../school/repositories/school.repository.js";
 import { modulesFrom } from "../../../middleware/auth/requireModule.js";
 import { DEFAULT_MODULES, MODULES, PLANS, type ModuleId, type PlanId } from "../../../config/plans.config.js";
@@ -44,11 +45,16 @@ export async function overview(now = new Date()) {
 /** Per-school counts and admins for a set of schools, in a fixed number of queries. */
 async function enrich(schools: { id: string; name: string; createdAt: Date; suspendedAt: Date | null; suspendedReason: string | null }[]) {
   const ids = schools.map((s) => s.id);
-  const [students, teachers, members, activity, admins, subscriptions] = await Promise.all([
+  const [students, teachers, members, activity, logins, admins, subscriptions] = await Promise.all([
     prisma.student.groupBy({ by: ["schoolId"], where: { schoolId: { in: ids }, status: "ACTIVE" }, _count: { _all: true } }),
     prisma.teacher.groupBy({ by: ["schoolId"], where: { schoolId: { in: ids }, isActive: true }, _count: { _all: true } }),
     prisma.userRole.groupBy({ by: ["schoolId"], where: { schoolId: { in: ids } }, _count: { userId: true } }),
     prisma.auditLog.groupBy({ by: ["schoolId"], where: { schoolId: { in: ids } }, _max: { createdAt: true } }),
+    // Sign-ins and session refreshes (each page load) count too: reading a school changes nothing.
+    // shortcut: a member of several schools counts for each of them; track per-school sessions if that misleads.
+    prisma.$queryRaw<{ schoolId: string; at: Date }[]>`
+      SELECT ur."schoolId", max(u."lastSeenAt") AS at FROM "UserRole" ur JOIN "User" u ON u."id" = ur."userId"
+      WHERE ur."schoolId" = ANY(${ids}) AND u."lastSeenAt" IS NOT NULL GROUP BY ur."schoolId"`,
     prisma.userRole.findMany({
       where: { schoolId: { in: ids }, role: { name: SCHOOL_ADMIN } },
       select: { schoolId: true, user: { select: { id: true, email: true } } },
@@ -61,6 +67,10 @@ async function enrich(schools: { id: string; name: string; createdAt: Date; susp
   const teachersBy = toMap(teachers, (r) => r._count._all);
   const membersBy = toMap(members, (r) => r._count.userId);
   const lastBy = new Map(activity.flatMap((r) => (r.schoolId && r._max.createdAt ? [[r.schoolId, r._max.createdAt] as const] : [])));
+  for (const l of logins) {
+    const changed = lastBy.get(l.schoolId);
+    if (!changed || l.at > changed) lastBy.set(l.schoolId, l.at);
+  }
   return schools.map((s) => ({
     ...s,
     status: s.suspendedAt ? ("SUSPENDED" as const) : ("ACTIVE" as const),
@@ -165,8 +175,7 @@ export async function removeAdmin(id: string, userId: string) {
  * first admin. The super admin is not added as a member.
  */
 export async function createSchool(data: { name: string; brandColor?: string | null; adminEmail: string }) {
-  const admin = await prisma.user.findUnique({ where: { email: data.adminEmail }, select: { id: true } });
-  if (!admin) throw new AppError("NOT_FOUND", "No account uses that email. Ask them to sign up first, then try again.", 404);
+  const admin = await confirmedUser({ email: data.adminEmail });
   const school = await createSchoolWithAdmin({ name: data.name, brandColor: data.brandColor, creatorUserId: admin.id });
   return getSchool(school.id);
 }

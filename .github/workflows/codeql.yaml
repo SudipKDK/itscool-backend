@@ -1,0 +1,30 @@
+name: CodeQL
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+    schedule:
+        - cron: "0 3 * * 1" # weekly, catches new queries against unchanged code
+permissions:
+    contents: read
+concurrency:
+    group: codeql-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: true
+jobs:
+    analyze:
+        name: static security analysis
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        permissions:
+            contents: read
+            security-events: write
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  persist-credentials: false
+            - uses: github/codeql-action/init@v3
+              with:
+                  languages: javascript-typescript
+                  queries: security-extended
+            - uses: github/codeql-action/analyze@v3

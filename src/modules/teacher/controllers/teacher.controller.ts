@@ -29,3 +29,7 @@ export const getTeacherById = catchAsync(async (req: Request, res: Response) => 
 export const updateTeacher = catchAsync(async (req: Request, res: Response) => {
   send(res, await teacherService.updateTeacher(req.schoolId!, req.params.id as string, req.body));
 });
+
+export const updateMe = catchAsync(async (req: Request, res: Response) => {
+  send(res, await teacherService.updateMyProfile(req.schoolId!, req.user!.id, req.body));
+});

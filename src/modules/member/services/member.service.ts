@@ -4,17 +4,15 @@
  */
 import { AppError } from "../../../utils/AppError.js";
 import { prisma, serializable } from "../../../lib/prisma.js";
-import { SCHOOL_ADMIN } from "../../../config/roles.config.js";
+import { SCHOOL_ADMIN, STUDENT } from "../../../config/roles.config.js";
 import { pageArgs, pageMeta } from "../../../utils/pagination.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
+import { confirmedUser } from "../../auth/services/accountSecurity.service.js";
 import type { Prisma } from "../../../generated/prisma/client.js";
 import type { AddMemberInput, ListMembersQuery } from "../validators/member.validator.js";
 
 export async function addMemberToSchool(schoolId: string, data: AddMemberInput) {
-  const user = await prisma.user.findUnique({ where: { email: data.email }, select: { id: true, email: true } });
-  if (!user) {
-    throw new AppError("NOT_FOUND", `No user found with email ${data.email}. They must register first.`, 404);
-  }
+  const user = await confirmedUser({ email: data.email });
 
   const role = await prisma.role.findUnique({
     where: { schoolId_name: { schoolId, name: data.roleName } },
@@ -22,6 +20,14 @@ export async function addMemberToSchool(schoolId: string, data: AddMemberInput) 
   });
   if (!role) {
     throw new AppError("NOT_FOUND", `The role '${data.roleName}' does not exist in this school.`, 404);
+  }
+  // A family role without its record gives a login that sees nothing (or a blank portal). Linking happens on the
+  // student's or guardian's page, which grants the role there.
+  if (role.name === STUDENT && !(await prisma.student.count({ where: { schoolId, userId: user.id } }))) {
+    throw new AppError("BAD_REQUEST", "Link this account from the student's profile (Portal access) instead; that also grants the Student role.", 400);
+  }
+  if (role.name === "GUARDIAN" && !(await prisma.guardian.count({ where: { schoolId, userId: user.id } }))) {
+    throw new AppError("BAD_REQUEST", "Link this account from the guardian's page (Portal access) instead; that also grants the Guardian role.", 400);
   }
 
   const userRole = await prisma.$transaction(async (tx) => {

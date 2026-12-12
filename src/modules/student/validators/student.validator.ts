@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { paginationQuery } from "../../../utils/pagination.js";
-import { id, isoDate, name, optionalText } from "../../../utils/validators.js";
+import { id, isoDate, name, optionalText, admissionNumber, birthDate } from "../../../utils/validators.js";
 import { enrollmentBody } from "../../enrollment/validators/enrollment.validator.js";
 import { guardianBody, linkFlags } from "../../guardian/validators/guardian.validator.js";
 
@@ -10,9 +10,9 @@ const studentFields = z.object({
   firstName: name(100),
   lastName: name(100),
   email: z.string().trim().toLowerCase().pipe(z.email("Must be a valid email")).nullish(),
-  admissionNumber: optionalText(50),
+  admissionNumber: admissionNumber,
   gender: z.enum(["MALE", "FEMALE", "OTHER"]).nullish(),
-  dateOfBirth: isoDate.nullish(),
+  dateOfBirth: birthDate.nullish(),
 });
 
 // Either link an existing guardian or create one inline during admission.

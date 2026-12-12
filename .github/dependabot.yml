@@ -1,0 +1,21 @@
+# Weekly update PRs, grouped so they arrive as one PR per ecosystem; CI runs on each.
+version: 2
+updates:
+    - package-ecosystem: github-actions
+      directory: /
+      target-branch: dev
+      schedule: { interval: weekly }
+      groups:
+          actions: { patterns: ["*"] }
+
+    - package-ecosystem: npm
+      directory: /
+      target-branch: dev
+      schedule: { interval: weekly }
+      groups:
+          npm-minor-patch: { patterns: ["*"], update-types: [minor, patch] }
+
+    - package-ecosystem: docker
+      directory: /
+      target-branch: dev
+      schedule: { interval: weekly }

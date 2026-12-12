@@ -56,6 +56,15 @@ const schema = z
     if (!process.env.APP_URL || !v.APP_URL.startsWith('https://')) {
       ctx.addIssue({ code: 'custom', path: ['APP_URL'], message: 'APP_URL must be set to the https origin of the web app in production' });
     }
+    // Providers (SES, SendGrid, Postmark) reject the localhost default sender, and invites need confirmed emails.
+    if (!process.env.MAIL_FROM) {
+      ctx.addIssue({ code: 'custom', path: ['MAIL_FROM'], message: 'MAIL_FROM must be set to a verified sender address in production' });
+    }
+    // The API sends reset/verify emails itself and the worker sends notifications: both need SMTP,
+    // or emails would be silently dropped.
+    if (!v.SMTP_URL) {
+      ctx.addIssue({ code: 'custom', path: ['SMTP_URL'], message: 'SMTP_URL must be set in production (API and worker both send email)' });
+    }
     if (v.JWT_SECRET === v.JWT_REFRESH_SECRET) {
       ctx.addIssue({ code: 'custom', path: ['JWT_REFRESH_SECRET'], message: 'JWT secrets must differ' });
     }

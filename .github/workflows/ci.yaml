@@ -1,0 +1,204 @@
+name: CI
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+    workflow_dispatch:
+permissions:
+    contents: read
+concurrency:
+    group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+    # Cancel superseded PR runs only: every push to main must finish and publish its image.
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+    checks:
+        name: typecheck + unit tests
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 24 # same as the Dockerfile
+                  cache: npm
+            - run: npm ci
+            # npm scripts use --env-file=.env and fail without the file
+            - run: cp .env.example .env
+            # src/generated/ is gitignored, so the Prisma client must exist before tsc
+            - run: npm run generate
+            # no lint script in package.json; typecheck is the static check we have
+            - run: npm run typecheck
+            - run: npm test
+
+    security:
+        name: dependency audit + secret scan
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  persist-credentials: false
+                  fetch-depth: 0 # gitleaks scans the whole history
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 24
+            # Only what ships in the image; dev-only advisories are left to Dependabot.
+            - run: npm audit --omit=dev --audit-level=high
+            - uses: gitleaks/gitleaks-action@v2
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    dependency-review:
+        name: dependency review
+        if: github.event_name == 'pull_request'
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  persist-credentials: false
+            - uses: actions/dependency-review-action@v4
+              with:
+                  fail-on-severity: high
+
+    image:
+        name: integration tests + image build + scan + smoke + push
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        needs: [checks, security]
+        permissions:
+            contents: read
+            packages: write
+        # Credentials match .env.example so the copied .env works unchanged; CI-only throwaway values.
+        services:
+            postgres:
+                image: postgres:16-alpine # same as docker-compose.dev.yml
+                env:
+                    POSTGRES_USER: sudip
+                    POSTGRES_PASSWORD: sudip123
+                    POSTGRES_DB: schoolmanagement
+                ports: ["5432:5432"]
+                options: >-
+                    --health-cmd "pg_isready -U sudip"
+                    --health-interval 5s --health-timeout 5s --health-retries 10
+            redis:
+                image: redis:7-alpine
+                ports: ["6379:6379"]
+                options: >-
+                    --health-cmd "redis-cli ping"
+                    --health-interval 5s --health-timeout 5s --health-retries 10
+        env:
+            LOCAL_IMAGE: backend:ci
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  persist-credentials: false
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 24
+                  cache: npm
+
+            # SeaweedFS needs a start command, which `services:` can't pass
+            - name: start S3 (SeaweedFS)
+              run: |
+                  docker run -d --name s3 -p 8333:8333 \
+                    -e AWS_ACCESS_KEY_ID=devaccesskey -e AWS_SECRET_ACCESS_KEY=devsecretkey123 \
+                    chrislusf/seaweedfs:4.56 server -s3 -dir=/data
+                  for i in $(seq 30); do curl -s localhost:8333 >/dev/null && exit 0; sleep 2; done
+                  docker logs s3; exit 1
+
+            # src/__tests__/setup.ts creates the <db>_test database and runs migrations itself
+            - name: integration tests
+              run: |
+                  npm ci
+                  cp .env.example .env
+                  npm run generate
+                  npm run test:integration
+
+            - uses: docker/setup-buildx-action@v4
+
+            - name: build image
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  load: true
+                  tags: ${{ env.LOCAL_IMAGE }}
+                  cache-from: type=gha
+                  cache-to: type=gha,mode=max
+
+            - name: scan image for vulnerabilities
+              uses: anchore/scan-action@v7
+              with:
+                  image: ${{ env.LOCAL_IMAGE }}
+                  severity-cutoff: high
+                  only-fixed: true # fail only on findings an upgrade can fix
+                  output-format: table
+
+            # The app database is still empty here (integration tests use <db>_test), so this applies every migration.
+            - name: migrations run from the image
+              run: |
+                  docker run --rm --network host \
+                    -e DATABASE_URL="postgresql://sudip:sudip123@localhost:5432/schoolmanagement?schema=public" \
+                    "$LOCAL_IMAGE" prisma migrate deploy --config prisma7.config.ts
+
+            # Runs the image as production would (its env checks included). The bucket is the one the
+            # integration tests created; SMTP is never contacted at startup. Throwaway CI-only values.
+            - name: start backend container
+              run: |
+                  docker run -d --name api --network host \
+                    -e DATABASE_URL="postgresql://sudip:sudip123@localhost:5432/schoolmanagement?schema=public" \
+                    -e JWT_SECRET=ci-only-access-secret-0123456789abcdef \
+                    -e JWT_REFRESH_SECRET=ci-only-refresh-secret-0123456789abcdef \
+                    -e APP_URL=https://app.example.invalid -e SMTP_URL=smtp://localhost:1025 -e MAIL_FROM=no-reply@example.invalid \
+                    -e S3_ENDPOINT=http://localhost:8333 -e S3_BUCKET=school-documents-test \
+                    -e S3_ACCESS_KEY_ID=devaccesskey -e S3_SECRET_ACCESS_KEY=devsecretkey123 \
+                    "$LOCAL_IMAGE"
+                  for i in $(seq 30); do curl -sf localhost:5005/ready >/dev/null && exit 0; sleep 2; done
+                  curl -s localhost:5005/ready; docker logs api; exit 1
+
+            - name: security headers
+              run: |
+                  h=$(curl -sfI localhost:5005/healthz)
+                  echo "$h"
+                  fail=0
+                  for want in "x-frame-options: SAMEORIGIN" "x-content-type-options: nosniff" \
+                              "strict-transport-security:" "content-security-policy:"; do
+                    grep -qiF "$want" <<<"$h" || { echo "::error::missing header: $want"; fail=1; }
+                  done
+                  if grep -qi '^x-powered-by:' <<<"$h"; then echo "::error::x-powered-by is exposed"; fail=1; fi
+                  exit $fail
+
+            - name: logs on failure
+              if: failure()
+              run: docker logs api || true
+
+            # Publish only what passed the tests, the scan and the smoke run above.
+            - name: login to ghcr
+              if: github.event_name == 'push'
+              uses: docker/login-action@v4
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+            - name: image metadata
+              id: meta
+              uses: docker/metadata-action@v5
+              with:
+                  images: ghcr.io/${{ github.repository }}
+                  tags: |
+                      type=sha,prefix=
+                      type=ref,event=branch
+                      type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            - name: push image
+              if: github.event_name == 'push'
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  push: true
+                  tags: ${{ steps.meta.outputs.tags }}
+                  labels: ${{ steps.meta.outputs.labels }}
+                  cache-from: type=gha # same layers as the tested build, so this only tags and pushes

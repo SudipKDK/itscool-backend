@@ -4,7 +4,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { localDay } from "../utils/localDay.js";
-import { api, createSchool, expectOk, registerUser, startServer, stopServer } from "./helpers.js";
+import { api, createSchool, expectOk, registerUser, startServer, stopServer, schoolDay } from "./helpers.js";
 
 const year = new Date().getUTCFullYear();
 const daysAgo = (n: number) => localDay(new Date(Date.now() - n * 86_400_000)); // school-local, as the API uses
@@ -37,10 +37,10 @@ describe("Reports and analytics", () => {
     // Attendance. 6A: d3 P,P | d2 P,A | d1 L,A   6B: d3 P
     const mark = async (sectionId: string, d: string, records: [string, string][]) =>
       expectOk(await api("PUT", `/attendance/sections/${sectionId}/${d}`, { ...A, body: { records: records.map(([studentId, status]) => ({ studentId, status })), submit: true } }));
-    await mark(secA.id, daysAgo(3), [[asha.id, "PRESENT"], [bikash.id, "PRESENT"]]);
-    await mark(secA.id, daysAgo(2), [[asha.id, "PRESENT"], [bikash.id, "ABSENT"]]);
-    await mark(secA.id, daysAgo(1), [[asha.id, "LATE"], [bikash.id, "ABSENT"]]);
-    await mark(secB.id, daysAgo(3), [[chandra.id, "PRESENT"]]);
+    await mark(secA.id, schoolDay(3), [[asha.id, "PRESENT"], [bikash.id, "PRESENT"]]);
+    await mark(secA.id, schoolDay(2), [[asha.id, "PRESENT"], [bikash.id, "ABSENT"]]);
+    await mark(secA.id, schoolDay(1), [[asha.id, "LATE"], [bikash.id, "ABSENT"]]);
+    await mark(secB.id, schoolDay(3), [[chandra.id, "PRESENT"]]);
     const range = `from=${daysAgo(30)}&to=${daysAgo(0)}`;
 
     const trend = await get(`/reports/attendance/trend?${range}`);
@@ -55,7 +55,7 @@ describe("Reports and analytics", () => {
     assert.equal((await api("GET", `/reports/attendance/trend?from=${daysAgo(0)}&to=${daysAgo(1)}`, A)).status, 400);
 
     // Exam: 3A Maths Asha 90, Bikash absent; 3B Maths Chandra 50. Scale A >= 80, C >= 40.
-    expectOk(await api("PUT", "/exams/grading-scale", { ...A, body: { bands: [{ label: "A", minPercent: 80 }, { label: "C", minPercent: 40 }] } }));
+    expectOk(await api("PUT", "/exams/grading-scale", { ...A, body: { bands: [{ label: "A", minPercent: 80 }, { label: "C", minPercent: 40 }, { label: "NG", minPercent: 0 }] } }));
     const maths = await post("/academic/subjects", { name: "Maths" });
     await post(`/academic/sections/${secA.id}/subjects`, { subjectId: maths.id });
     await post(`/academic/sections/${secB.id}/subjects`, { subjectId: maths.id });
@@ -68,13 +68,14 @@ describe("Reports and analytics", () => {
     expectOk(await api("POST", `/exams/${exam.id}/publish`, A));
     const analysis = await get(`/reports/exams/${exam.id}`);
     assert.deepEqual([analysis.students, analysis.average, analysis.passRate], [3, 46.7, 66.7]); // absent counts 0 overall
-    assert.deepEqual(analysis.distribution, [{ band: "A", students: 1 }, { band: "C", students: 1 }, { band: "No grade", students: 1 }]);
+    assert.deepEqual(analysis.distribution, [{ band: "A", students: 1 }, { band: "C", students: 1 }, { band: "NG", students: 1 }]);
     assert.deepEqual(analysis.subjects, [{ subject: "Maths", count: 3, sat: 2, average: 70, passRate: 66.7, highest: 90, lowest: 50 }]); // absent excluded from the average only
     assert.deepEqual(analysis.classes.map((c: any) => [c.className, c.average, c.passRate]), [["Grade 3 – A", 90, 50], ["Grade 3 – B", 50, 100]]);
 
     // Homework due yesterday in 3A: Asha hands in late, Bikash not at all.
     const csA = expectOk(await api("GET", `/academic/sections/${secA.id}`, A)).classSubjects[0];
-    const hw = await post("/assignments", { classSubjectId: csA.id, title: "Past", instructions: "x", dueAt: new Date(Date.now() - 3_600_000).toISOString() });
+    const hw = await post("/assignments", { classSubjectId: csA.id, title: "Past", instructions: "x", dueAt: new Date(Date.now() + 3_600_000).toISOString() });
+    expectOk(await api("PATCH", `/assignments/${hw.id}`, { ...A, body: { dueAt: new Date(Date.now() - 3_600_000).toISOString() } }));
     const pupil = await registerUser();
     expectOk(await api("POST", `/students/${asha.id}/link-user`, { ...A, body: { email: pupil.email } }));
     expectOk(await api("PUT", `/students/${asha.id}/assignments/${hw.id}/submission`, { token: pupil.token, school: schoolId, body: { body: "late work" } }));
@@ -112,7 +113,7 @@ describe("Reports and analytics", () => {
     assert.equal((await csv(`/reports/export/attendance.csv?${range}`)).length, 8);
     const results = await csv(`/reports/export/exam-results.csv?examId=${exam.id}`);
     assert.ok(results.includes("Grade 3 – A,Asha Rai,Maths,100,40,90,PASS,90,90,A,1"));
-    assert.ok(results.includes("Grade 3 – A,Bikash =CMD(),Maths,100,40,ABSENT,FAIL,0,0,,2")); // mid-text "=" is harmless; absent = 0%, no grade
+    assert.ok(results.includes("Grade 3 – A,Bikash =CMD(),Maths,100,40,ABSENT,FAIL,0,0,NG,2")); // mid-text "=" is harmless; absent = 0%, the lowest band
     const invoices = await csv(`/reports/export/invoices.csv?academicYearId=${y.id}`);
     assert.equal(invoices.length, 4);
     assert.ok(invoices.some((l) => l.includes(",A-1,Asha Rai,Grade 3 – A,Term 1,1500,1000,500,")));

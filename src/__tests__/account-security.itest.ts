@@ -3,7 +3,7 @@
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { api, expectOk, origin, registerUser, startServer, stopServer, uniqueEmail } from "./helpers.js";
+import { api, createSchool, expectOk, origin, registerUser, startServer, stopServer, uniqueEmail } from "./helpers.js";
 import { unsentMail } from "../lib/mailer.js";
 import { prisma } from "../lib/prisma.js";
 import { limiterRedis } from "../lib/rateLimit.js";
@@ -32,7 +32,7 @@ describe("Account security", () => {
   });
 
   it("verifies email addresses with single-use links", async () => {
-    const u = await registerUser();
+    const u = await registerUser(uniqueEmail(), { confirmed: false });
     assert.equal(expectOk(await api("GET", "/auth/me", { token: u.token })).emailVerified, false);
     const token = await linkTokenFor(u.email, /Confirm/);
     expectOk(await api("POST", "/auth/verify-email", { body: { token } }));
@@ -42,8 +42,19 @@ describe("Account security", () => {
     assert.equal((await api("POST", "/auth/verify-email", { body: { token: "x".repeat(43) } })).status, 400);
   });
 
+  it("gives school access only to accounts whose email is confirmed", async () => {
+    const { admin, schoolId } = await createSchool();
+    // Anyone can register an address they don't own; adding it to a school must wait for the inbox owner.
+    const invitee = await registerUser(uniqueEmail("teacher"), { confirmed: false });
+    const add = () => api("POST", "/members", { token: admin.token, school: schoolId, body: { email: invitee.email, roleName: "TEACHER" } });
+    const refused = await add();
+    assert.deepEqual([refused.status, refused.body.error.code], [409, "EMAIL_NOT_VERIFIED"]);
+    expectOk(await api("POST", "/auth/verify-email", { body: { token: await linkTokenFor(invitee.email, /Confirm/) } }));
+    expectOk(await add(), 201);
+  });
+
   it("resets passwords without revealing who has an account, and signs out everywhere", async () => {
-    const u = await registerUser();
+    const u = await registerUser(uniqueEmail(), { confirmed: false });
     const ghost = uniqueEmail("nobody");
     const known = await api("POST", "/auth/password-reset/request", { body: { email: u.email } });
     const unknown = await api("POST", "/auth/password-reset/request", { body: { email: ghost } });

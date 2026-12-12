@@ -7,12 +7,14 @@ import { isPrismaError } from "../../../utils/prismaErrors.js";
 import { pageMeta } from "../../../utils/pagination.js";
 import { prisma, serializable, type Db } from "../../../lib/prisma.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
+import { confirmedUser } from "../../auth/services/accountSecurity.service.js";
 import { enrollInTx } from "../../enrollment/services/enrollment.service.js";
 import { createGuardianInTx, linkInTx } from "../../guardian/services/guardian.service.js";
 import * as studentRepo from "../repositories/student.repository.js";
 import { listEntries } from "../../timetable/services/timetable.service.js";
 import { STUDENT } from "../../../config/roles.config.js";
 import { hasPermission } from "../../../middleware/auth/authorize.js";
+import { PLANS } from "../../../config/plans.config.js";
 import type { EnrollmentStatus } from "../../../generated/prisma/client.js";
 import type {
   CreateStudentInput,
@@ -39,10 +41,23 @@ const ENROLLMENT_OUTCOME: Partial<Record<StudentStatusValue, EnrollmentStatus>> 
   GRADUATED: "COMPLETED",
 };
 
-/** Admission: student + optional enrollment + guardians, all-or-nothing. */
+/**
+ * The plan's cap on ACTIVE students; run inside a serializable transaction so two admissions can't
+ * both take the last place. No subscription (or an unlimited plan) means no cap, as with modules.
+ */
+async function assertStudentCapacity(tx: Db, schoolId: string) {
+  const sub = await tx.schoolSubscription.findUnique({ where: { schoolId }, select: { plan: true } });
+  const limit = PLANS.find((p) => p.id === sub?.plan)?.studentLimit;
+  if (limit == null) return;
+  if ((await tx.student.count({ where: { schoolId, status: "ACTIVE" } })) >= limit) {
+    throw new AppError("PLAN_LIMIT", `This school's plan allows ${limit} active students. Ask the platform team to upgrade the plan.`, 403);
+  }
+}
+
 /** Student + optional enrollment + guardians inside the caller's (serializable) transaction; returns the id. */
 export async function createStudentInTx(tx: Db, schoolId: string, data: CreateStudentInput): Promise<string> {
   const { enrollment, guardians, ...fields } = data;
+  await assertStudentCapacity(tx, schoolId); // new students are always ACTIVE
   const student = await studentRepo.createStudent(tx, schoolId, fields);
   await recordAudit({ schoolId, action: "student.create", entityType: "Student", entityId: student.id, newValues: fields }, tx);
   if (enrollment) await enrollInTx(tx, schoolId, student.id, enrollment);
@@ -135,8 +150,7 @@ export async function getStudentTimetable(schoolId: string, userId: string, stud
 /** Give a student's registered account portal access: link it and grant the STUDENT role. */
 export async function linkStudentUser(schoolId: string, studentId: string, email: string) {
   const { userId: previousUserId } = await getStudentById(schoolId, studentId);
-  const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });
-  if (!user) throw new AppError("NOT_FOUND", `No account found for ${email}. They must register first.`, 404);
+  const user = await confirmedUser({ email });
   const role = await prisma.role.findUnique({ where: { schoolId_name: { schoolId, name: STUDENT } }, select: { id: true } });
   if (!role) throw new AppError("INTERNAL", "STUDENT role is missing for this school; run the seed.", 500);
 
@@ -186,9 +200,11 @@ export async function listStudents(schoolId: string, q: ListStudentsQuery) {
 
 export async function updateStudent(schoolId: string, studentId: string, data: UpdateStudentInput) {
   try {
-    await prisma.$transaction(async (tx) => {
+    // Serializable: reactivating a student re-checks the plan's student cap, which must not race.
+    await serializable(async (tx) => {
       const before = await tx.student.findFirst({ where: { id: studentId, schoolId } });
       if (!before) throw new AppError("NOT_FOUND", "Student not found", 404);
+      if (data.status === "ACTIVE" && before.status !== "ACTIVE") await assertStudentCapacity(tx, schoolId);
 
       await studentRepo.updateStudent(tx, schoolId, studentId, data);
 
