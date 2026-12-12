@@ -18,6 +18,8 @@ export type ReportCardPdfData = {
   passed: boolean | null;
   rank: number | null;
   outOf: number | null;
+  classTeacherRemark?: string | null;
+  conduct?: string | null;
   scale: Band[];
 };
 
@@ -117,6 +119,17 @@ export function renderReportCard(d: ReportCardPdfData, now = new Date()): Promis
     `Result: ${outcome(d.passed)}`,
   ].join("     ");
   doc.fillColor(INK).font("Helvetica-Bold").fontSize(11).text(summary, left, doc.y, { width });
+
+  // The class teacher's word
+  if (d.conduct || d.classTeacherRemark) {
+    doc.moveDown(1);
+    if (d.conduct) doc.fillColor(INK).font("Helvetica-Bold").fontSize(10).text(`Conduct: ${d.conduct}`, left, doc.y, { width });
+    if (d.classTeacherRemark) {
+      doc.moveDown(0.4);
+      doc.fillColor(MUTED).font("Helvetica").fontSize(8).text("CLASS TEACHER'S REMARK", left, doc.y, { width });
+      doc.fillColor(INK).fontSize(10).text(d.classTeacherRemark, { width });
+    }
+  }
 
   // Grading scale legend
   if (d.scale.length) {

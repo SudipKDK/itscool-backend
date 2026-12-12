@@ -15,11 +15,11 @@ export const updateCategorySchema = z.object({
 });
 
 export const structureSchema = z.object({
-  body: z.object({ academicYearId: id("academic year ID"), gradeId: id("grade ID"), feeCategoryId: id("category ID"), label: name(100), amount: paisa }),
+  body: z.object({ academicYearId: id("academic year ID"), gradeId: id("grade ID"), feeCategoryId: id("category ID"), label: name(100), amount: paisa, ridersOnly: z.boolean().default(false) }),
 });
 export const updateStructureSchema = z.object({
   params: z.object({ id: id("fee structure ID") }),
-  body: z.object({ label: name(100).optional(), amount: paisa.optional() }),
+  body: z.object({ label: name(100).optional(), amount: paisa.optional(), ridersOnly: z.boolean().optional() }),
 });
 export const listStructuresSchema = z.object({ query: z.object({ academicYearId: id("academic year ID") }) });
 

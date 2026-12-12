@@ -21,6 +21,7 @@ const currentEnrollment = {
 } satisfies Prisma.StudentInclude;
 
 export const studentDetailInclude = {
+  user: { select: { email: true } }, // the portal login, shown when the record itself has no email
   enrollments: {
     orderBy: { enrolledAt: "desc" },
     select: {
@@ -93,6 +94,12 @@ export async function listStudents(schoolId: string, q: ListStudentsQuery) {
         { lastName: { contains: q.search, mode: "insensitive" } },
         { admissionNumber: { contains: q.search, mode: "insensitive" } },
         { email: { contains: q.search, mode: "insensitive" } },
+        // A parent calling in: find the child by the guardian's phone or name.
+        { guardians: { some: { guardian: { OR: [
+          { phone: { contains: q.search.replace(/[\s-]/g, "") } },
+          { firstName: { contains: q.search, mode: "insensitive" } },
+          { lastName: { contains: q.search, mode: "insensitive" } },
+        ] } } } },
       ],
     }),
   };

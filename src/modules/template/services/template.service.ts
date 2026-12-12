@@ -8,9 +8,14 @@ import { recordAudit } from "../../audit/services/audit.service.js";
 import { TEMPLATES, TEMPLATE_VARIABLES, templateDef, unknownPlaceholders, type TemplateKey } from "../../../config/templates.config.js";
 
 export async function listTemplates(schoolId: string) {
-  const saved = new Map((await prisma.messageTemplate.findMany({ where: { schoolId } })).map((r) => [r.key, r]));
+  const [rows, school] = await Promise.all([
+    prisma.messageTemplate.findMany({ where: { schoolId } }),
+    prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } }),
+  ]);
+  const saved = new Map(rows.map((r) => [r.key, r]));
   return {
-    variables: Object.entries(TEMPLATE_VARIABLES).map(([key, v]) => ({ key, label: v.label, sample: v.sample })),
+    // The preview uses this school's own name; the other samples are made up.
+    variables: Object.entries(TEMPLATE_VARIABLES).map(([key, v]) => ({ key, label: v.label, sample: key === "school" && school ? school.name : v.sample })),
     templates: TEMPLATES.map((t) => {
       const row = saved.get(t.key);
       return {

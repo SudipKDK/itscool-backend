@@ -15,7 +15,8 @@ import { pageArgs, pageMeta } from "../../../utils/pagination.js";
 import { prisma, serializable, type Db } from "../../../lib/prisma.js";
 import { publish, publishMany } from "../../../lib/events.js";
 import { hasPermission } from "../../../middleware/auth/authorize.js";
-import { recordAudit, recordAudits } from "../../audit/services/audit.service.js";
+import { auditChange, recordAudit, recordAudits } from "../../audit/services/audit.service.js";
+import { assertUniqueIgnoringCase } from "../../../utils/unique.js";
 import { assertCanViewStudent } from "../../student/services/student.service.js";
 import type { Prisma } from "../../../generated/prisma/client.js";
 import { balanceOf, formatNpr, netPaid, signedAdjustment, statusOf, totalDue, ZERO, type Totals } from "./ledger.js";
@@ -51,13 +52,22 @@ async function nextNumber(tx: Db, schoolId: string, prefix: "INV" | "RCT", at: D
 
 export const listCategories = (schoolId: string) => prisma.feeCategory.findMany({ where: { schoolId }, orderBy: { name: "asc" } });
 
+const categoryNameFree = (schoolId: string, name: string | undefined, id?: string) =>
+  assertUniqueIgnoringCase((m) => prisma.feeCategory.findFirst({ where: { schoolId, name: m, ...(id && { NOT: { id } }) }, select: { id: true } }), name, "A category with this name already exists.");
+
 export async function createCategory(schoolId: string, data: { name: string; description?: string | null }) {
-  return prisma.feeCategory.create({ data: { schoolId, name: data.name, description: data.description ?? null } }).catch(conflictOnDuplicate("A category with this name"));
+  await categoryNameFree(schoolId, data.name);
+  const category = await prisma.feeCategory.create({ data: { schoolId, name: data.name, description: data.description ?? null } }).catch(conflictOnDuplicate("A category with this name"));
+  await auditChange(schoolId, "fee_category.create", "FeeCategory", category.id, undefined, data);
+  return category;
 }
 
 export async function updateCategory(schoolId: string, id: string, data: { name?: string; description?: string | null }) {
-  const { count } = await prisma.feeCategory.updateMany({ where: { id, schoolId }, data }).catch(conflictOnDuplicate("A category with this name"));
-  if (!count) throw new AppError("NOT_FOUND", "Fee category not found.", 404);
+  const before = await prisma.feeCategory.findFirst({ where: { id, schoolId }, select: { name: true, description: true } });
+  if (!before) throw new AppError("NOT_FOUND", "Fee category not found.", 404);
+  await categoryNameFree(schoolId, data.name, id);
+  await prisma.feeCategory.updateMany({ where: { id, schoolId }, data }).catch(conflictOnDuplicate("A category with this name"));
+  await auditChange(schoolId, "fee_category.update", "FeeCategory", id, before, data);
   return prisma.feeCategory.findFirstOrThrow({ where: { id, schoolId } });
 }
 
@@ -70,24 +80,26 @@ export const listStructures = (schoolId: string, academicYearId: string) =>
     orderBy: [{ grade: { level: "asc" } }, { category: { name: "asc" } }, { label: "asc" }],
   });
 
-export async function createStructure(schoolId: string, data: { academicYearId: string; gradeId: string; feeCategoryId: string; label: string; amount: number }) {
+export async function createStructure(schoolId: string, data: { academicYearId: string; gradeId: string; feeCategoryId: string; label: string; amount: number; ridersOnly?: boolean }) {
   const [year, grade, category] = await Promise.all([
     prisma.academicYear.findFirst({ where: { id: data.academicYearId, schoolId }, select: { id: true } }),
     prisma.grade.findFirst({ where: { id: data.gradeId, schoolId }, select: { id: true } }),
     prisma.feeCategory.findFirst({ where: { id: data.feeCategoryId, schoolId }, select: { id: true } }),
   ]);
   if (!year || !grade || !category) throw new AppError("NOT_FOUND", "Academic year, grade or category not found.", 404);
-  return prisma.feeStructure.create({ data: { schoolId, ...data }, include: structureInclude }).catch(conflictOnDuplicate("That fee line for this grade"));
+  const line = await prisma.feeStructure.create({ data: { schoolId, ...data }, include: structureInclude }).catch(conflictOnDuplicate("That fee line for this grade"));
+  await auditChange(schoolId, "fee_structure.create", "FeeStructure", line.id, undefined, { grade: line.grade.name, category: line.category.name, label: line.label, amount: line.amount, ridersOnly: line.ridersOnly });
+  return line;
 }
 
-export async function updateStructure(schoolId: string, id: string, data: { label?: string; amount?: number }) {
+export async function updateStructure(schoolId: string, id: string, data: { label?: string; amount?: number; ridersOnly?: boolean }) {
   const before = await prisma.feeStructure.findFirst({ where: { id, schoolId } });
   if (!before) throw new AppError("NOT_FOUND", "Fee line not found.", 404);
   // Issued invoices keep their own copies of the amounts; this only changes future billing.
   return prisma
     .$transaction(async (tx) => {
       const updated = await tx.feeStructure.update({ where: { id, schoolId }, data, include: structureInclude });
-      await recordAudit({ schoolId, action: "fee_structure.update", entityType: "FeeStructure", entityId: id, oldValues: { label: before.label, amount: before.amount }, newValues: data }, tx);
+      await recordAudit({ schoolId, action: "fee_structure.update", entityType: "FeeStructure", entityId: id, oldValues: { label: before.label, amount: before.amount, ridersOnly: before.ridersOnly }, newValues: data }, tx);
       return updated;
     })
     .catch(conflictOnDuplicate("That fee line for this grade"));
@@ -95,8 +107,10 @@ export async function updateStructure(schoolId: string, id: string, data: { labe
 
 export async function deleteStructure(schoolId: string, id: string) {
   // A price-list line is a template, not a ledger row: removing it never touches issued invoices.
+  const before = await prisma.feeStructure.findFirst({ where: { id, schoolId }, include: structureInclude });
   const { count } = await prisma.feeStructure.deleteMany({ where: { id, schoolId } });
-  if (!count) throw new AppError("NOT_FOUND", "Fee line not found.", 404);
+  if (!count || !before) throw new AppError("NOT_FOUND", "Fee line not found.", 404);
+  await auditChange(schoolId, "fee_structure.delete", "FeeStructure", id, { grade: before.grade.name, category: before.category.name, label: before.label, amount: before.amount });
 }
 
 // ─── Ledger reads ────────────────────────────────────────────────────────────
@@ -215,13 +229,8 @@ export async function createInvoice(schoolId: string, data: CreateInvoiceInput) 
   return getInvoice(schoolId, invoice.id);
 }
 
-/**
- * Bill every active student of the chosen grades from the year's price list. Idempotent per
- * (year, title): students already billed under that title are skipped, so a re-run after a
- * partial failure only fills the gaps.
- */
-// shortcut: runs in the request, one small transaction per student (fine for a few thousand students); move to a queued job for larger schools.
-export async function generateInvoices(schoolId: string, data: GenerateInvoicesInput) {
+/** Who a batch would bill and for what: every active student of the grades, minus those already billed under this title. */
+async function planInvoices(schoolId: string, data: GenerateInvoicesInput) {
   const structures = await prisma.feeStructure.findMany({
     where: { schoolId, academicYearId: data.academicYearId, gradeId: { in: data.gradeIds }, ...(data.labels?.length && { label: { in: data.labels } }) },
     include: { category: { select: { name: true } } },
@@ -233,29 +242,49 @@ export async function generateInvoices(schoolId: string, data: GenerateInvoicesI
     where: { schoolId, academicYearId: data.academicYearId, status: "ACTIVE", section: { gradeId: { in: data.gradeIds } } },
     select: { studentId: true, section: { select: { gradeId: true } } },
   });
+  const studentIds = enrollments.map((e) => e.studentId);
   const batchKey = `${data.academicYearId}:${data.title.toLowerCase()}`;
-  const billed = new Set(
-    (await prisma.invoice.findMany({ where: { schoolId, batchKey, studentId: { in: enrollments.map((e) => e.studentId) } }, select: { studentId: true } })).map((i) => i.studentId)
-  );
+  const [billedRows, riderRows] = await Promise.all([
+    prisma.invoice.findMany({ where: { schoolId, batchKey, studentId: { in: studentIds } }, select: { studentId: true } }),
+    prisma.transportRider.findMany({ where: { schoolId, studentId: { in: studentIds } }, select: { studentId: true } }),
+  ]);
+  const billed = new Set(billedRows.map((i) => i.studentId));
+  const riders = new Set(riderRows.map((r) => r.studentId));
 
-  let created = 0;
   let skipped = 0;
+  const plan: { studentId: string; items: { description: string; amount: number; feeCategoryId: string }[] }[] = [];
   for (const e of enrollments) {
-    const lines = structures.filter((s) => s.gradeId === e.section.gradeId);
+    // Riders-only lines (transport) skip students who don't ride a route.
+    const lines = structures.filter((s) => s.gradeId === e.section.gradeId && (!s.ridersOnly || riders.has(e.studentId)));
     if (billed.has(e.studentId) || !lines.length) {
       skipped++;
       continue;
     }
+    plan.push({ studentId: e.studentId, items: lines.map((s) => ({ description: `${s.category.name}: ${s.label}`, amount: s.amount, feeCategoryId: s.feeCategoryId })) });
+  }
+  return { plan, skipped, batchKey };
+}
+
+/** What generating would do, without issuing anything. */
+export async function previewInvoices(schoolId: string, data: GenerateInvoicesInput) {
+  const { plan, skipped } = await planInvoices(schoolId, data);
+  return { students: plan.length, total: plan.reduce((sum, p) => sum + p.items.reduce((a, i) => a + i.amount, 0), 0), skipped };
+}
+
+/**
+ * Bill every active student of the chosen grades from the year's price list. Idempotent per
+ * (year, title): students already billed under that title are skipped, so a re-run after a
+ * partial failure only fills the gaps.
+ */
+// shortcut: runs in the request, one small transaction per student (fine for a few thousand students); move to a queued job for larger schools.
+export async function generateInvoices(schoolId: string, data: GenerateInvoicesInput) {
+  const { plan, skipped: alreadyBilled, batchKey } = await planInvoices(schoolId, data);
+  let created = 0;
+  let skipped = alreadyBilled;
+  for (const p of plan) {
     try {
       await serializable((tx) =>
-        issue(tx, schoolId, {
-          studentId: e.studentId,
-          academicYearId: data.academicYearId,
-          title: data.title,
-          dueDate: data.dueDate,
-          batchKey,
-          items: lines.map((s) => ({ description: `${s.category.name}: ${s.label}`, amount: s.amount, feeCategoryId: s.feeCategoryId })),
-        })
+        issue(tx, schoolId, { studentId: p.studentId, academicYearId: data.academicYearId, title: data.title, dueDate: data.dueDate, batchKey, items: p.items })
       );
       created++;
     } catch (error) {

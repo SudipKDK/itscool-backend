@@ -108,7 +108,8 @@ export async function confirmedUser(where: { email: string } | { id: string }): 
   const user = await prisma.user.findUnique({ where, select: { id: true, email: true, emailVerifiedAt: true } });
   if (!user) throw new AppError("NOT_FOUND", `No account found${"email" in where ? ` for ${where.email}` : ""}. They must register first.`, 404);
   if (!user.emailVerifiedAt) {
-    throw new AppError("EMAIL_NOT_VERIFIED", `${user.email} hasn't confirmed their email address yet. Ask them to open the confirmation link we emailed them, then try again.`, 409);
+    // Name the address only if the caller gave it: looking up by id mustn't reveal someone's email.
+    throw new AppError("EMAIL_NOT_VERIFIED", `${"email" in where ? where.email : "This account"} hasn't confirmed their email address yet. Ask them to open the confirmation link we emailed them, then try again.`, 409);
   }
   return { id: user.id, email: user.email };
 }

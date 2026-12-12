@@ -61,9 +61,12 @@ export async function createRefreshToken(data: {
   tokenHash: string;
   expiresAt: Date;
 }): Promise<RefreshToken> {
-  return prisma.refreshToken.create({
-    data: { userId: data.userId, token: data.tokenHash, expiresAt: data.expiresAt },
-  });
+  // A new session (sign-in or sign-up) also marks the user as seen.
+  const [token] = await prisma.$transaction([
+    prisma.refreshToken.create({ data: { userId: data.userId, token: data.tokenHash, expiresAt: data.expiresAt } }),
+    prisma.user.update({ where: { id: data.userId }, data: { lastSeenAt: new Date() } }),
+  ]);
+  return token;
 }
 
 export async function findRefreshToken(tokenHash: string): Promise<RefreshToken | null> {
@@ -97,6 +100,7 @@ export async function rotateRefreshToken(
       data: { revokedAt: new Date() },
     });
     if (count === 0) return null;
+    await tx.user.update({ where: { id: next.userId }, data: { lastSeenAt: new Date() } }); // each page load refreshes
     return tx.refreshToken.create({
       data: { userId: next.userId, token: next.tokenHash, expiresAt: next.expiresAt },
     });

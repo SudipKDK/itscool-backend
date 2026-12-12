@@ -2,7 +2,8 @@ import { z } from "zod";
 import { DAYS, id, time } from "../../../utils/validators.js";
 
 const slot = {
-  dayOfWeek: z.enum(DAYS),
+  // Saturday is the weekly holiday in Nepal; the week views and teacher dashboard assume no lessons then.
+  dayOfWeek: z.enum(DAYS).refine((d) => d !== "SATURDAY", "Saturday is the weekly holiday; pick another day"),
   periodId: id("period ID").optional(), // either a school period...
   startTime: time.optional(), // ...or explicit times
   endTime: time.optional(),

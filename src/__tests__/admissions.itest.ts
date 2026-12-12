@@ -61,5 +61,6 @@ describe("Admissions", () => {
     const teacher = await registerUser();
     await post("/teachers", { email: teacher.email });
     assert.equal((await api("POST", "/admissions", { token: teacher.token, school: s.schoolId, body: { ...base, guardianPhone: "+977 9800000000" } })).status, 403);
+    assert.equal((await api("GET", "/admissions", { token: teacher.token, school: s.schoolId })).status, 403, "teachers can't read families' enquiries");
   });
 });

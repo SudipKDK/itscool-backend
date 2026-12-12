@@ -10,7 +10,9 @@ export const gradingScaleSchema = z.object({
       .array(z.object({ label: name(10), minPercent: z.number().min(0).max(100), remark: optionalText(100) }))
       .max(20)
       .refine((b) => new Set(b.map((x) => x.label.toLowerCase())).size === b.length, "Band labels must be unique")
-      .refine((b) => new Set(b.map((x) => x.minPercent)).size === b.length, "Band minimums must be unique"),
+      .refine((b) => new Set(b.map((x) => x.minPercent)).size === b.length, "Band minimums must be unique")
+      // Otherwise low marks get no grade at all on results and report cards.
+      .refine((b) => b.length === 0 || b.some((x) => x.minPercent === 0), "Add a band that starts at 0% (for example NG) so every mark gets a grade"),
   }),
 });
 
@@ -69,6 +71,25 @@ export const resultsSchema = z.object({
   query: z.object({ sectionId: id("section ID") }),
 });
 
+/** Conduct on the report card, best first. */
+export const CONDUCT_GRADES = ["Excellent", "Very good", "Good", "Satisfactory", "Needs improvement"] as const;
+
+export const remarksSchema = z.object({
+  params: z.object({ id: id("exam ID") }),
+  query: z.object({ sectionId: id("section ID") }),
+});
+export const saveRemarksSchema = z.object({
+  params: z.object({ id: id("exam ID") }),
+  body: z.object({
+    sectionId: id("section ID"),
+    remarks: z
+      .array(z.object({ studentId: id("student ID"), remark: optionalText(500), conduct: z.enum(CONDUCT_GRADES).nullish() }))
+      .min(1)
+      .max(500)
+      .refine((m) => new Set(m.map((x) => x.studentId)).size === m.length, "Each student may appear once"),
+  }),
+});
+
 export { idParams };
 
 export type GradingScaleInput = z.infer<typeof gradingScaleSchema>["body"];
@@ -77,3 +98,4 @@ export type UpdateExamInput = z.infer<typeof updateExamSchema>["body"];
 export type AddExamSubjectsInput = z.infer<typeof addExamSubjectsSchema>["body"];
 export type UpdateExamSubjectInput = z.infer<typeof updateExamSubjectSchema>["body"];
 export type SaveMarksInput = z.infer<typeof saveMarksSchema>["body"];
+export type SaveRemarksInput = z.infer<typeof saveRemarksSchema>["body"];

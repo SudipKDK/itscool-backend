@@ -146,7 +146,7 @@ jobs:
                     -e DATABASE_URL="postgresql://sudip:sudip123@localhost:5432/schoolmanagement?schema=public" \
                     -e JWT_SECRET=ci-only-access-secret-0123456789abcdef \
                     -e JWT_REFRESH_SECRET=ci-only-refresh-secret-0123456789abcdef \
-                    -e APP_URL=https://app.example.invalid -e SMTP_URL=smtp://localhost:1025 \
+                    -e APP_URL=https://app.example.invalid -e SMTP_URL=smtp://localhost:1025 -e MAIL_FROM=no-reply@example.invalid \
                     -e S3_ENDPOINT=http://localhost:8333 -e S3_BUCKET=school-documents-test \
                     -e S3_ACCESS_KEY_ID=devaccesskey -e S3_SECRET_ACCESS_KEY=devsecretkey123 \
                     "$LOCAL_IMAGE"

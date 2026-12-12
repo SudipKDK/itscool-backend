@@ -7,9 +7,11 @@ const instructions = z.string().trim().min(1, "Cannot be empty").max(10_000);
 export const createAssignmentSchema = z.object({
   body: z.object({
     classSubjectId: id("class subject ID"),
+    // The same homework for other sections (one assignment each), e.g. every Class 8 section's Maths.
+    alsoClassSubjectIds: z.array(id("class subject ID")).max(20).optional(),
     title: name(200),
     instructions,
-    dueAt: isoDate,
+    dueAt: isoDate.refine((d) => d.getTime() > Date.now(), "Due date must be in the future"),
     maxPoints: points.refine((n) => n > 0, "Must be more than 0").nullish(),
   }),
 });
@@ -35,7 +37,8 @@ export const listAssignmentsSchema = z.object({
 
 export const gradeSchema = z.object({
   params: z.object({ id: id("assignment ID"), studentId: id("student ID") }),
-  body: z.object({ points: points.nullable(), feedback: optionalText(5_000) }),
+  // onPaper: the student handed it in on paper; record it and grade it in one go.
+  body: z.object({ points: points.nullable(), feedback: optionalText(5_000), onPaper: z.boolean().optional() }),
 });
 
 export const studentAssignmentParams = z.object({ params: z.object({ id: id("student ID"), assignmentId: id("assignment ID") }) });
@@ -54,3 +57,8 @@ export type UpdateAssignmentInput = z.infer<typeof updateAssignmentSchema>["body
 export type ListAssignmentsQuery = z.infer<typeof listAssignmentsSchema>["query"];
 export type GradeInput = z.infer<typeof gradeSchema>["body"];
 export type SubmitInput = z.infer<typeof submitSchema>["body"];
+
+export const returnSchema = z.object({
+  params: z.object({ id: id("assignment ID"), studentId: id("student ID") }),
+  body: z.object({ note: optionalText(2000) }),
+});

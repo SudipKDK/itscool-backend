@@ -11,14 +11,26 @@ import {
   dayQuerySchema,
   sectionReportSchema,
   studentReportSchema,
+  createAbsenceSchema,
+  listAbsenceSchema,
+  decideAbsenceSchema,
 } from "../validators/attendance.validator.js";
 import * as svc from "../services/attendance.service.js";
+import * as absence from "../services/absence.service.js";
 
 const attendanceRouter = Router();
 attendanceRouter.use(requireAuth, requireSchool);
 
 const p = (req: Request, k: string) => req.params[k] as string;
 const q = (req: Request, k: string) => (req.query as Record<string, string>)[k]!;
+
+// Absence requests: families ask, the class teacher (or an admin) answers. The service scopes who sees what.
+attendanceRouter.get("/absence-requests", authorize("attendance.read"), validate(listAbsenceSchema), async (req, res) =>
+  send(res, await absence.listRequests(req.schoolId!, req.user!.id, q(req, "status") as "PENDING" | undefined)));
+attendanceRouter.post("/absence-requests", authorize("attendance.read"), validate(createAbsenceSchema), async (req, res) =>
+  send(res, await absence.createRequest(req.schoolId!, req.user!.id, req.body), 201));
+attendanceRouter.post("/absence-requests/:id/decision", authorize("attendance.update"), validate(decideAbsenceSchema), async (req, res) =>
+  send(res, await absence.decideRequest(req.schoolId!, req.user!.id, p(req, "id"), req.body)));
 
 // Register for one section and day: GET (roster + marks), PUT (save draft / submit)
 attendanceRouter.get("/sections/:sectionId/:date", authorize("attendance.read"), validate(getRegisterSchema), async (req, res) =>

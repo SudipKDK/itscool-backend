@@ -74,17 +74,20 @@ describe('Auth Service - Lifecycle Methods', () => {
       return { id: 'rt_1', userId, token: hashToken(validJwt), expiresAt: new Date(Date.now() + 86_400_000), revokedAt: null };
     }) as any;
     let created: any = null;
+    let seen: Date | null = null;
     prisma.$transaction = (async (fn: any) =>
       fn({
         refreshToken: {
           updateMany: async () => ({ count: 1 }),
           create: async ({ data }: any) => (created = { id: 'rt_2', ...data }),
         },
+        user: { update: async ({ data }: any) => (seen = data.lastSeenAt) },
       })) as any;
 
     const result = await authService.refresh(validJwt);
 
     assert.equal(lookedUp, hashToken(validJwt));
+    assert.ok((seen as unknown) instanceof Date, 'a refresh marks the user as seen');
     assert.ok(result.accessToken);
     assert.notEqual(result.refreshToken, validJwt);
     assert.equal(created.token, hashToken(result.refreshToken), 'new token is stored hashed');

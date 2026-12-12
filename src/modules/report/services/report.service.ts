@@ -237,12 +237,19 @@ export async function overview(schoolId: string, academicYearId?: string, now = 
     outstandingReport(schoolId, year.id),
     collectionReport(schoolId, monthStart, today),
   ]);
+  // Setup gaps for the dashboard checklist.
+  const [subjectsWithoutTeacher, periods, gradeBands] = await Promise.all([
+    prisma.classSubject.count({ where: { schoolId, teacherId: null, section: { academicYearId: year.id } } }),
+    prisma.period.count({ where: { schoolId } }),
+    prisma.gradeBand.count({ where: { schoolId } }),
+  ]);
   const counts: StatusCounts = Object.fromEntries(attendance30.map((r) => [r.status, r.n]));
   const exam = latestExam ? await examAnalysis(schoolId, latestExam.id) : null;
 
   return {
     academicYear: { id: year.id, name: year.name },
     people: { students, teachers, sections },
+    setup: { subjectsWithoutTeacher, periods, gradeBands },
     attendance: { last30Days: { rate: attendanceRate(counts), counts }, registersSubmittedToday: todayRegisters, registersExpectedToday: sections },
     exam: exam && { id: exam.exam.id, name: exam.exam.name, publishedAt: exam.exam.publishedAt, students: exam.students, average: exam.average, passRate: exam.passRate },
     homework,

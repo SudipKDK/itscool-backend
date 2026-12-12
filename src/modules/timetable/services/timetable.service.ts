@@ -105,15 +105,17 @@ export async function createEntry(schoolId: string, data: CreateEntryInput) {
       dayOfWeek: data.dayOfWeek,
       ...times,
     });
-    return tx.timetablePeriod.create({
+    const entry = await tx.timetablePeriod.create({
       data: { schoolId, sectionId: cs.sectionId, classSubjectId: cs.id, roomId, dayOfWeek: data.dayOfWeek, ...times },
       include: entryInclude,
     });
+    await recordAudit({ schoolId, action: "timetable.create", entityType: "TimetablePeriod", entityId: entry.id, newValues: { sectionId: cs.sectionId, classSubjectId: cs.id, roomId, dayOfWeek: data.dayOfWeek, ...times } }, tx);
+    return entry;
   });
 }
 
 export async function updateEntry(schoolId: string, id: string, data: UpdateEntryInput) {
-  const existing = await prisma.timetablePeriod.findFirst({ where: { id, schoolId }, select: { classSubjectId: true } });
+  const existing = await prisma.timetablePeriod.findFirst({ where: { id, schoolId }, select: { classSubjectId: true, roomId: true, dayOfWeek: true, startTime: true, endTime: true } });
   if (!existing) throw new AppError("NOT_FOUND", "Timetable entry not found.", 404);
 
   const [cs, times] = await Promise.all([
@@ -137,11 +139,14 @@ export async function updateEntry(schoolId: string, id: string, data: UpdateEntr
       },
       id
     );
-    return tx.timetablePeriod.update({
+    const entry = await tx.timetablePeriod.update({
       where: { id, schoolId },
       data: { roomId, dayOfWeek: data.dayOfWeek, ...times },
       include: entryInclude,
     });
+    const { classSubjectId: _, ...before } = existing;
+    await recordAudit({ schoolId, action: "timetable.update", entityType: "TimetablePeriod", entityId: id, oldValues: before, newValues: { roomId, dayOfWeek: data.dayOfWeek, ...times } }, tx);
+    return entry;
   });
 }
 
@@ -203,8 +208,12 @@ export async function listMyEntries(schoolId: string, userId: string, dayOfWeek?
 }
 
 export async function deleteEntry(schoolId: string, id: string) {
-  const { count } = await prisma.timetablePeriod.deleteMany({ where: { id, schoolId } });
-  if (count === 0) throw new AppError("NOT_FOUND", "Timetable entry not found.", 404);
+  await prisma.$transaction(async (tx) => {
+    const before = await tx.timetablePeriod.findFirst({ where: { id, schoolId }, select: { sectionId: true, classSubjectId: true, dayOfWeek: true, startTime: true, endTime: true } });
+    const { count } = await tx.timetablePeriod.deleteMany({ where: { id, schoolId } });
+    if (count === 0 || !before) throw new AppError("NOT_FOUND", "Timetable entry not found.", 404);
+    await recordAudit({ schoolId, action: "timetable.delete", entityType: "TimetablePeriod", entityId: id, oldValues: before }, tx);
+  });
 }
 
 /**

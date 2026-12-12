@@ -159,10 +159,11 @@ describe("Security", () => {
     it("enforces permissions per role within a school", async () => {
       const { admin, schoolId } = await createSchool("RBAC");
       const guardianUser = await registerUser();
-      expectOk(
-        await api("POST", "/members", { token: admin.token, school: schoolId, body: { email: guardianUser.email, roleName: "guardian" } }),
-        201
-      );
+      const A = { token: admin.token, school: schoolId };
+      // Family roles come with a record: Members refuses a bare Guardian role; linking the guardian grants it.
+      assert.equal((await api("POST", "/members", { ...A, body: { email: guardianUser.email, roleName: "guardian" } })).status, 400);
+      const guardian = expectOk(await api("POST", "/guardians", { ...A, body: { firstName: "Gita", lastName: "Rai" } }), 201);
+      expectOk(await api("POST", `/guardians/${guardian.id}/link-user`, { ...A, body: { email: guardianUser.email } }));
       const G = { token: guardianUser.token, school: schoolId };
       assert.equal((await api("POST", "/academic/grades", { ...G, body: { name: "G", level: 1 } })).status, 403);
       assert.equal((await api("GET", "/audit-logs", G)).status, 403);

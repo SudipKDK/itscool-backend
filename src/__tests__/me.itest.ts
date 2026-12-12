@@ -3,7 +3,7 @@
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { api, createSchool, expectOk, registerUser, startServer, stopServer, uniqueEmail } from "./helpers.js";
+import { api, createSchool, expectOk, registerUser, startServer, stopServer, uniqueEmail, schoolDay } from "./helpers.js";
 
 const year = new Date().getUTCFullYear();
 
@@ -53,7 +53,7 @@ describe("Portal /me endpoints", () => {
     const subject = await post("/academic/subjects", { name: "Maths" });
     const cs = await post(`/academic/sections/${section.id}/subjects`, { subjectId: subject.id });
     await post("/academic/timetable", { classSubjectId: cs.id, dayOfWeek: "MONDAY", startTime: "09:00", endTime: "09:45" });
-    const today = new Date().toISOString().slice(0, 10);
+    const today = schoolDay();
     expectOk(await api("PUT", `/attendance/sections/${section.id}/${today}`, { ...A, body: { records: [{ studentId: child.id, status: "ABSENT" }, { studentId: other.id, status: "PRESENT" }], submit: true } }));
     for (const viewer of [G, S]) {
       const week = expectOk(await api("GET", `/students/${child.id}/timetable`, viewer));

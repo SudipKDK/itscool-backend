@@ -4,7 +4,7 @@
  */
 import { AppError } from "../../../utils/AppError.js";
 import { prisma, serializable } from "../../../lib/prisma.js";
-import { SCHOOL_ADMIN } from "../../../config/roles.config.js";
+import { SCHOOL_ADMIN, STUDENT } from "../../../config/roles.config.js";
 import { pageArgs, pageMeta } from "../../../utils/pagination.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
 import { confirmedUser } from "../../auth/services/accountSecurity.service.js";
@@ -20,6 +20,14 @@ export async function addMemberToSchool(schoolId: string, data: AddMemberInput) 
   });
   if (!role) {
     throw new AppError("NOT_FOUND", `The role '${data.roleName}' does not exist in this school.`, 404);
+  }
+  // A family role without its record gives a login that sees nothing (or a blank portal). Linking happens on the
+  // student's or guardian's page, which grants the role there.
+  if (role.name === STUDENT && !(await prisma.student.count({ where: { schoolId, userId: user.id } }))) {
+    throw new AppError("BAD_REQUEST", "Link this account from the student's profile (Portal access) instead; that also grants the Student role.", 400);
+  }
+  if (role.name === "GUARDIAN" && !(await prisma.guardian.count({ where: { schoolId, userId: user.id } }))) {
+    throw new AppError("BAD_REQUEST", "Link this account from the guardian's page (Portal access) instead; that also grants the Guardian role.", 400);
   }
 
   const userRole = await prisma.$transaction(async (tx) => {

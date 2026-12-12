@@ -52,6 +52,7 @@ financeRouter.get("/invoices", authorize("fee.list"), validate(listInvoicesSchem
 });
 financeRouter.post("/invoices", authorize("fee.create"), validate(createInvoiceSchema), async (req, res) => send(res, await svc.createInvoice(sid(req), req.body), 201));
 financeRouter.post("/invoices/generate", authorize("fee.create"), validate(generateInvoicesSchema), async (req, res) => send(res, await svc.generateInvoices(sid(req), req.body), 201));
+financeRouter.post("/invoices/generate/preview", authorize("fee.create"), validate(generateInvoicesSchema), async (req, res) => send(res, await svc.previewInvoices(sid(req), req.body)));
 financeRouter.get("/invoices/:id", authorize("fee.list"), validate(idParams), async (req, res) => send(res, await svc.getInvoice(sid(req), pid(req))));
 financeRouter.post("/invoices/reminders", authorize("fee.update"), validate(remindersSchema), async (req, res) =>
   send(res, await svc.sendReminders(sid(req), req.body)));

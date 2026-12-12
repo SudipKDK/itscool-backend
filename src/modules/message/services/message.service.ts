@@ -170,8 +170,11 @@ export async function start(schoolId: string, userId: string, data: { studentId:
     const staff = v.manage || (v.teacherId && (await prisma.student.findFirst({ where: { id: data.studentId, schoolId, ...taught(v.teacherId) }, select: { id: true } })));
     if (!staff) throw new AppError("NOT_FOUND", "Student not found.", 404);
     if (!data.guardianId) throw new AppError("BAD_REQUEST", "Choose which guardian to write to.", 400);
-    const link = await prisma.studentGuardian.findFirst({ where: { schoolId, studentId: data.studentId, guardianId: data.guardianId }, select: { guardianId: true } });
+    const link = await prisma.studentGuardian.findFirst({ where: { schoolId, studentId: data.studentId, guardianId: data.guardianId }, select: { guardianId: true, guardian: { select: { userId: true, email: true } } } });
     if (!link) throw new AppError("NOT_FOUND", "That guardian isn't linked to this student.", 404);
+    if (!link.guardian.userId && !link.guardian.email) {
+      throw new AppError("BAD_REQUEST", "This guardian has no email or portal account, so the message can't reach them. Add an email or link their account first.", 400);
+    }
     guardianId = link.guardianId;
   }
 
@@ -187,6 +190,37 @@ export async function start(schoolId: string, userId: string, data: { studentId:
   }
   await post(schoolId, userId, thread.id, data.body);
   return getThread(schoolId, userId, thread.id);
+}
+
+/**
+ * The same message to every reachable guardian of a section's active students, each in that family's own
+ * conversation (so replies stay private). Class teachers for their own section; message.manage for any.
+ * Guardians with neither a portal account nor an email are skipped and counted.
+ */
+export async function broadcast(schoolId: string, userId: string, sectionId: string, body: string) {
+  const v = await viewer(schoolId, userId);
+  const section = await prisma.section.findFirst({
+    where: { id: sectionId, schoolId, ...(!v.manage && { academicYear: { isCurrent: true }, classTeacher: { userId, isActive: true } }) },
+    select: { id: true },
+  });
+  if (!section) throw new AppError("FORBIDDEN", "Only the class teacher can message all of a class's families.", 403);
+  const links = await prisma.studentGuardian.findMany({
+    where: { schoolId, student: { enrollments: { some: { sectionId, status: "ACTIVE" } } } },
+    select: { studentId: true, guardianId: true, guardian: { select: { userId: true, email: true } } },
+  });
+  const reachable = links.filter((l) => l.guardian.userId || l.guardian.email);
+  // shortcut: one transaction per family (post() as for a single message); a failure part-way leaves the earlier ones sent.
+  // Move to one batch transaction if classes grow past a few hundred families.
+  for (const l of reachable) {
+    const thread = await prisma.messageThread.upsert({
+      where: { studentId_guardianId: { studentId: l.studentId, guardianId: l.guardianId } },
+      update: {},
+      create: { schoolId, studentId: l.studentId, guardianId: l.guardianId },
+      select: { id: true },
+    });
+    await post(schoolId, userId, thread.id, body);
+  }
+  return { sent: reachable.length, skipped: links.length - reachable.length };
 }
 
 export async function reply(schoolId: string, userId: string, threadId: string, body: string) {
