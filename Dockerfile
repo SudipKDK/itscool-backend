@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:24-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -10,7 +10,7 @@ RUN npx prisma generate --config prisma7.config.ts && npm run build && npm prune
     # typescript survives the prune as @prisma/client's optional peer; its native compiler is a Go binary the scan flags.
     && rm -rf node_modules/typescript node_modules/@typescript node_modules/.bin/tsc node_modules/.bin/tsserver
 
-FROM node:24-alpine
+FROM node:25-alpine
 # The server only needs node; the bundled package managers carry their own CVEs (npm's tar/glob/minimatch).
 RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 ENV NODE_ENV=production
