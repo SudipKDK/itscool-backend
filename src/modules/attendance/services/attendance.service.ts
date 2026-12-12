@@ -13,6 +13,7 @@ import { attendanceRate as rate, countBy } from "./rate.js";
 import { excusesOn } from "./absence.service.js";
 import type { AttendanceStatus } from "../../../generated/prisma/client.js";
 import type { CorrectRecordInput, MarkRegisterInput } from "../validators/attendance.validator.js";
+import { localDay } from "../../../utils/localDay.js";
 
 // shortcut: repository layer folded in; these queries are attendance-specific.
 
@@ -96,10 +97,8 @@ async function getSectionForDay(db: Db, schoolId: string, sectionId: string, day
   return { section, date };
 }
 
-// shortcut: "future" is judged in UTC with one day of slack for timezones ahead of UTC;
-// store a per-school timezone when schools span far-apart zones.
 function assertNotFuture(day: string) {
-  if (toDate(day).getTime() > Date.now() + DAY_MS) {
+  if (day > localDay()) {
     throw new AppError("BAD_REQUEST", "Attendance cannot be taken for a future date.", 400);
   }
 }

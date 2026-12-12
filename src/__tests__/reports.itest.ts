@@ -3,10 +3,11 @@
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { localDay } from "../utils/localDay.js";
 import { api, createSchool, expectOk, registerUser, startServer, stopServer, schoolDay } from "./helpers.js";
 
 const year = new Date().getUTCFullYear();
-const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+const daysAgo = (n: number) => localDay(new Date(Date.now() - n * 86_400_000)); // school-local, as the API uses
 const csvLines = (body: string) => body.replace(/^﻿/, "").split("\r\n").filter(Boolean);
 
 describe("Reports and analytics", () => {
@@ -85,7 +86,7 @@ describe("Reports and analytics", () => {
     await post("/finance/invoices/generate", { academicYearId: y.id, gradeIds: [grade.id], title: "Term 1", dueDate: daysAgo(-30) });
     const ashaInv = expectOk(await api("GET", `/finance/invoices?academicYearId=${y.id}&search=A-1`, A))[0];
     await post(`/finance/invoices/${ashaInv.id}/payments`, { amount: 100_000, method: "CASH", idempotencyKey: "reports-test-1" });
-    const month = new Date().toISOString().slice(0, 7);
+    const month = localDay().slice(0, 7);
     assert.deepEqual(await get(`/reports/finance/monthly?academicYearId=${y.id}`), [{ month, billed: 450_000, collected: 100_000, refunded: 0, net: 100_000 }]);
 
     // The dashboard ties it together.

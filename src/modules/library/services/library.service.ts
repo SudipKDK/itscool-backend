@@ -9,6 +9,7 @@ import { prisma, serializable, type Db } from "../../../lib/prisma.js";
 import { recordAudit } from "../../audit/services/audit.service.js";
 import type { Prisma } from "../../../generated/prisma/client.js";
 import type { CreateBookInput, IssueInput, UpdateBookInput } from "../validators/library.validator.js";
+import { localToday } from "../../../utils/localDay.js";
 
 // shortcut: repository layer folded in; these queries are library-specific.
 
@@ -16,7 +17,6 @@ export const LOAN_DAYS = 14;
 const DAY_MS = 86_400_000;
 const toDate = (day: string) => new Date(`${day}T00:00:00.000Z`);
 const toDay = (d: Date) => d.toISOString().slice(0, 10);
-const todayUtc = () => toDate(new Date().toISOString().slice(0, 10));
 
 const isbnTaken = (error: unknown): never => {
   if (isPrismaError(error, "P2002")) throw new AppError("CONFLICT", "A book with this ISBN is already in the catalogue.", 409);
@@ -102,7 +102,7 @@ const loanView = (l: LoanRow) => {
     issuedOn: toDay(l.issuedOn),
     dueOn: toDay(l.dueOn),
     returnedOn: l.returnedOn ? toDay(l.returnedOn) : null,
-    overdue: !l.returnedOn && l.dueOn < todayUtc(),
+    overdue: !l.returnedOn && l.dueOn < localToday(),
     book: l.book,
     student: { id: l.student.id, name: `${l.student.firstName} ${l.student.lastName}`, admissionNumber: l.student.admissionNumber, className: e ? `${e.section.grade.name} – ${e.section.name}` : null },
   };
@@ -113,7 +113,7 @@ export async function listLoans(schoolId: string, q: { status: "out" | "overdue"
     schoolId,
     ...(q.studentId && { studentId: q.studentId }),
     ...(q.status === "returned" ? { returnedOn: { not: null } } : { returnedOn: null }),
-    ...(q.status === "overdue" && { dueOn: { lt: todayUtc() } }),
+    ...(q.status === "overdue" && { dueOn: { lt: localToday() } }),
   };
   const rows = await prisma.bookLoan.findMany({
     where,
@@ -129,7 +129,7 @@ export async function summary(schoolId: string) {
     prisma.book.count({ where: { schoolId } }),
     prisma.book.aggregate({ where: { schoolId }, _sum: { copies: true } }),
     prisma.bookLoan.count({ where: { schoolId, returnedOn: null } }),
-    prisma.bookLoan.count({ where: { schoolId, returnedOn: null, dueOn: { lt: todayUtc() } } }),
+    prisma.bookLoan.count({ where: { schoolId, returnedOn: null, dueOn: { lt: localToday() } } }),
     prisma.bookLoan.count({ where: { schoolId, returnedOn: { not: null } } }),
   ]);
   return { titles, copies: copies._sum.copies ?? 0, onLoan: out, overdue, returned, loanDays: LOAN_DAYS };
@@ -137,7 +137,7 @@ export async function summary(schoolId: string) {
 
 /** Lend one copy. Serializable: the shelf count is re-read and can't be raced to below zero. */
 export async function issue(schoolId: string, data: IssueInput) {
-  const issuedOn = todayUtc();
+  const issuedOn = localToday();
   const dueOn = data.dueOn ? toDate(data.dueOn) : new Date(issuedOn.getTime() + LOAN_DAYS * DAY_MS);
   if (dueOn < issuedOn) throw new AppError("BAD_REQUEST", "The due date can't be before today.", 400);
   const id = await serializable(async (tx) => {
@@ -162,7 +162,7 @@ export async function issue(schoolId: string, data: IssueInput) {
 export async function returnLoan(schoolId: string, id: string) {
   await prisma.$transaction(async (tx) => {
     // Guarded write: a loan returned twice at once is only dated once.
-    const { count } = await tx.bookLoan.updateMany({ where: { id, schoolId, returnedOn: null }, data: { returnedOn: todayUtc() } });
+    const { count } = await tx.bookLoan.updateMany({ where: { id, schoolId, returnedOn: null }, data: { returnedOn: localToday() } });
     if (!count) {
       const exists = await tx.bookLoan.findFirst({ where: { id, schoolId }, select: { id: true } });
       throw exists ? new AppError("CONFLICT", "This book was already returned.", 409) : new AppError("NOT_FOUND", "Loan not found.", 404);

@@ -14,6 +14,8 @@ WORKDIR /app
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --from=build --chown=node:node /app/package.json ./
+# PDF fonts, loaded from ../../assets relative to dist/utils.
+COPY --chown=node:node assets ./assets
 USER node
 EXPOSE 5005
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:${PORT:-5005}/healthz || exit 1

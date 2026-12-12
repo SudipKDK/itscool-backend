@@ -22,6 +22,18 @@ const schema = z
     APP_URL: z.url().default('http://localhost:3000'),
     // Bearer token for GET /api/v1/metrics (Prometheus text). Unset = the endpoint is disabled (404).
     METRICS_TOKEN: z.string().min(24, 'METRICS_TOKEN must be at least 24 characters').optional(),
+    // IANA timezone that decides "today" (payments, refunds, reminders, library, attendance).
+    SCHOOL_TZ: z
+      .string()
+      .default('Asia/Kathmandu')
+      .refine((tz) => {
+        try {
+          new Intl.DateTimeFormat('en', { timeZone: tz });
+          return true;
+        } catch {
+          return false;
+        }
+      }, 'SCHOOL_TZ must be an IANA timezone like Asia/Kathmandu'),
     // Number of reverse proxies in front of the app. 0 = trust none, so X-Forwarded-For can't spoof the client IP.
     TRUST_PROXY: z.coerce.number().int().min(0).default(0),
     // S3-compatible document storage. Unset S3_ENDPOINT = AWS S3 itself (credentials from the default chain if keys are unset).

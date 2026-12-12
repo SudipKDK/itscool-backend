@@ -19,6 +19,7 @@ import { auditChange, recordAudit, recordAudits } from "../../audit/services/aud
 import { assertUniqueIgnoringCase } from "../../../utils/unique.js";
 import { assertCanViewStudent } from "../../student/services/student.service.js";
 import type { Prisma } from "../../../generated/prisma/client.js";
+import { localDay, localToday } from "../../../utils/localDay.js";
 import { balanceOf, formatNpr, netPaid, signedAdjustment, statusOf, totalDue, ZERO, type Totals } from "./ledger.js";
 import type {
   AdjustmentInput,
@@ -201,7 +202,7 @@ async function issue(
   schoolId: string,
   data: { studentId: string; academicYearId: string; title: string; dueDate: Date; batchKey?: string; items: { description: string; amount: number; feeCategoryId?: string | null }[] }
 ) {
-  const number = await nextNumber(tx, schoolId, "INV", new Date());
+  const number = await nextNumber(tx, schoolId, "INV", localToday());
   const invoice = await tx.invoice.create({
     data: {
       schoolId,
@@ -406,7 +407,7 @@ export async function recordPayment(schoolId: string, invoiceId: string, data: P
       if (balance <= 0) throw new AppError("CONFLICT", "This invoice is already paid in full.", 409);
       if (data.amount > balance) throw new AppError("BAD_REQUEST", `That is more than the balance of ${formatNpr(balance)}.`, 400);
 
-      const receivedAt = toDay(data.receivedAt ?? new Date());
+      const receivedAt = toDay(data.receivedAt ?? localToday());
       const p = await tx.payment.create({
         data: {
           schoolId,
@@ -483,12 +484,14 @@ export async function studentStatement(schoolId: string, userId: string, student
 export async function collectionReport(schoolId: string, from: string, to: string) {
   const start = new Date(`${from}T00:00:00.000Z`);
   const end = new Date(new Date(`${to}T00:00:00.000Z`).getTime() + 86_400_000);
-  const [payments, refunds] = await Promise.all([
+  const [payments, nearbyRefunds] = await Promise.all([
     prisma.payment.findMany({ where: { schoolId, receivedAt: { gte: start, lt: end } }, select: { amount: true, method: true, receivedAt: true } }),
-    prisma.refund.findMany({ where: { schoolId, refundedAt: { gte: start, lt: end } }, select: { amount: true, refundedAt: true } }),
+    // Refunds are timestamps, not dates: fetch a day either side, then keep the school-local dates in range.
+    prisma.refund.findMany({ where: { schoolId, refundedAt: { gte: new Date(start.getTime() - 86_400_000), lt: new Date(end.getTime() + 86_400_000) } }, select: { amount: true, refundedAt: true } }),
   ]);
+  const refunds = nearbyRefunds.filter((r) => localDay(r.refundedAt) >= from && localDay(r.refundedAt) <= to);
   const days = new Map<string, { date: string; received: number; refunded: number; count: number }>();
-  const dayOf = (d: Date) => d.toISOString().slice(0, 10);
+  const dayOf = (d: Date) => d.toISOString().slice(0, 10); // payments store a calendar date at UTC midnight
   const bucket = (date: string) => days.get(date) ?? days.set(date, { date, received: 0, refunded: 0, count: 0 }).get(date)!;
   const byMethod: Record<string, number> = {};
   for (const p of payments) {
@@ -497,8 +500,7 @@ export async function collectionReport(schoolId: string, from: string, to: strin
     b.count++;
     byMethod[p.method] = (byMethod[p.method] ?? 0) + p.amount;
   }
-  // shortcut: refunds are bucketed by their UTC timestamp's date; give Refund a calendar date if late-evening refunds land on the wrong day.
-  for (const r of refunds) bucket(dayOf(r.refundedAt)).refunded += r.amount;
+  for (const r of refunds) bucket(localDay(r.refundedAt)).refunded += r.amount;
   const received = payments.reduce((s, p) => s + p.amount, 0);
   const refunded = refunds.reduce((s, r) => s + r.amount, 0);
   return { from, to, received, refunded, net: received - refunded, payments: payments.length, byMethod, days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)) };
@@ -554,9 +556,8 @@ export async function sendReminders(schoolId: string, target: { invoiceIds?: str
   const ids = [...new Set([...given, ...ofStudents.map((i) => i.id)])];
   const invoices = await prisma.invoice.findMany({ where: { schoolId, id: { in: ids } }, select: { id: true, voidedAt: true, dueDate: true } });
   const totals = await totalsFor(prisma, ids);
-  const day = now.toISOString().slice(0, 10);
+  const day = localDay(now);
   // Families get one reminder per invoice per day; leave out today's repeats so `sent` is honest.
-  // shortcut: "day" is the UTC date; switch to the school's local date once schools store a timezone.
   const remindedToday = ids.length
     ? await prisma.$queryRaw<{ id: string }[]>`SELECT DISTINCT payload->>'invoiceId' AS id FROM "OutboxEvent" WHERE type = 'invoice.reminder' AND payload->>'day' = ${day} AND payload->>'invoiceId' = ANY(${ids})`
     : [];

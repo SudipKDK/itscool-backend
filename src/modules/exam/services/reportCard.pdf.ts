@@ -5,6 +5,8 @@
  */
 import PDFDocument from "pdfkit";
 import type { Band } from "./grading.js";
+import { useFonts } from "../../../utils/pdfFonts.js";
+import { env } from "../../../config/env.js";
 
 export type ReportCardPdfData = {
   school: string;
@@ -30,15 +32,16 @@ const ACCENT = "#2f6b4f";
 const FAIL = "#b91c1c";
 
 const outcome = (p: boolean | null) => (p === null ? "Pending" : p ? "Pass" : "Fail");
-const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+// publishedAt and the print time are timestamps, so they read in the school's timezone.
+const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: env.SCHOOL_TZ });
 
-// shortcut: built-in Helvetica only covers Latin script; embed a Unicode font (e.g. Noto Sans) if names use other scripts.
 export function renderReportCard(d: ReportCardPdfData, now = new Date()): Promise<Buffer> {
   const doc = new PDFDocument({
     size: "A4",
     margin: 48,
     info: { Title: `${d.exam.name} report card: ${d.student.name}`, Author: d.school, Subject: "Report card" },
   });
+  useFonts(doc);
   const chunks: Buffer[] = [];
   doc.on("data", (c: Buffer) => chunks.push(c));
   const done = new Promise<Buffer>((resolve, reject) => {
@@ -50,10 +53,10 @@ export function renderReportCard(d: ReportCardPdfData, now = new Date()): Promis
   const width = doc.page.width - left - doc.page.margins.right;
 
   // Header
-  doc.fillColor(ACCENT).font("Helvetica-Bold").fontSize(18).text(d.school, left, 48, { width });
-  doc.fillColor(INK).font("Helvetica").fontSize(12).text(`Report card · ${d.exam.name}`, { width });
+  doc.fillColor(ACCENT).font("bold").fontSize(18).text(d.school, left, 48, { width });
+  doc.fillColor(INK).font("regular").fontSize(12).text(`Report card · ${d.exam.name}`, { width });
   doc.fillColor(MUTED).fontSize(9).text([d.exam.term, d.exam.academicYear].filter(Boolean).join(" · "), { width });
-  if (!d.exam.publishedAt) doc.fillColor(FAIL).font("Helvetica-Bold").fontSize(10).text("DRAFT: not yet published, marks may change", { width });
+  if (!d.exam.publishedAt) doc.fillColor(FAIL).font("bold").fontSize(10).text("DRAFT: not yet published, marks may change", { width });
   doc.moveDown(0.8);
   rule(doc, left, width);
 
@@ -68,8 +71,8 @@ export function renderReportCard(d: ReportCardPdfData, now = new Date()): Promis
   facts.forEach(([label, value], i) => {
     const x = left + (i % 2) * (width / 2);
     const y = y0 + Math.floor(i / 2) * 30;
-    doc.fillColor(MUTED).font("Helvetica").fontSize(8).text(label.toUpperCase(), x, y, { width: width / 2 - 8 });
-    doc.fillColor(INK).font("Helvetica-Bold").fontSize(11).text(value, x, y + 10, { width: width / 2 - 8 });
+    doc.fillColor(MUTED).font("regular").fontSize(8).text(label.toUpperCase(), x, y, { width: width / 2 - 8 });
+    doc.fillColor(INK).font("bold").fontSize(11).text(value, x, y + 10, { width: width / 2 - 8 });
   });
   doc.y = y0 + 64;
 
@@ -85,14 +88,14 @@ export function renderReportCard(d: ReportCardPdfData, now = new Date()): Promis
   ];
   const row = (cells: string[], opts: { bold?: boolean; color?: (i: number) => string; fill?: string } = {}) => {
     const y = doc.y;
-    const h = Math.max(20, ...cells.map((c, i) => doc.font(opts.bold ? "Helvetica-Bold" : "Helvetica").fontSize(9).heightOfString(c, { width: cols[i]!.w * width - 10 }) + 10));
+    const h = Math.max(20, ...cells.map((c, i) => doc.font(opts.bold ? "bold" : "regular").fontSize(9).heightOfString(c, { width: cols[i]!.w * width - 10 }) + 10));
     if (y + h > doc.page.height - doc.page.margins.bottom - 60) doc.addPage();
     const top = doc.y;
     if (opts.fill) doc.rect(left, top, width, h).fill(opts.fill);
     let x = left;
     cells.forEach((c, i) => {
       const col = cols[i]!;
-      doc.fillColor(opts.color?.(i) ?? INK).font(opts.bold ? "Helvetica-Bold" : "Helvetica").fontSize(9).text(c, x + 5, top + 5, { width: col.w * width - 10, align: col.align });
+      doc.fillColor(opts.color?.(i) ?? INK).font(opts.bold ? "bold" : "regular").fontSize(9).text(c, x + 5, top + 5, { width: col.w * width - 10, align: col.align });
       x += col.w * width;
     });
     doc.moveTo(left, top + h).lineTo(left + width, top + h).strokeColor(LINE).lineWidth(0.5).stroke();
@@ -110,39 +113,46 @@ export function renderReportCard(d: ReportCardPdfData, now = new Date()): Promis
     color: (i) => (i === 5 && d.passed === false ? FAIL : INK),
   });
 
-  // Summary
-  doc.moveDown(1);
+  // Summary, teacher remark and grading scale stay together above the footer; start a page if they would reach it.
+  const footY = doc.page.height - doc.page.margins.bottom - 24;
   const summary = [
     `Percentage: ${d.percent === null ? "—" : `${d.percent}%`}`,
     `Grade: ${d.band ?? "—"}`,
     `Rank: ${d.rank ? `${d.rank} of ${d.outOf}` : "—"}`,
     `Result: ${outcome(d.passed)}`,
   ].join("     ");
-  doc.fillColor(INK).font("Helvetica-Bold").fontSize(11).text(summary, left, doc.y, { width });
+  const legend = [...d.scale].sort((a, b) => b.minPercent - a.minPercent).map((b) => `${b.label}: ${b.minPercent}%+${b.remark ? ` (${b.remark})` : ""}`).join("   ·   ");
+  const summaryH = doc.font("bold").fontSize(11).heightOfString(summary, { width });
+  const labelH = doc.font("regular").fontSize(8).heightOfString("GRADING SCALE", { width });
+  const legendH = d.scale.length ? 14 + labelH + doc.fontSize(9).heightOfString(legend, { width }) : 0;
+  const conductH = d.conduct ? doc.font("bold").fontSize(10).heightOfString(`Conduct: ${d.conduct}`, { width }) : 0;
+  const remarkH = d.classTeacherRemark ? 6 + labelH + doc.font("regular").fontSize(10).heightOfString(d.classTeacherRemark, { width }) : 0;
+  const teacherH = conductH || remarkH ? 14 + conductH + remarkH : 0;
+  if (doc.y + 14 + summaryH + teacherH + legendH > footY - 12) doc.addPage();
+  doc.y += 14;
+  doc.fillColor(INK).font("bold").fontSize(11).text(summary, left, doc.y, { width });
 
   // The class teacher's word
   if (d.conduct || d.classTeacherRemark) {
-    doc.moveDown(1);
-    if (d.conduct) doc.fillColor(INK).font("Helvetica-Bold").fontSize(10).text(`Conduct: ${d.conduct}`, left, doc.y, { width });
+    doc.y += 14;
+    if (d.conduct) doc.fillColor(INK).font("bold").fontSize(10).text(`Conduct: ${d.conduct}`, left, doc.y, { width });
     if (d.classTeacherRemark) {
-      doc.moveDown(0.4);
-      doc.fillColor(MUTED).font("Helvetica").fontSize(8).text("CLASS TEACHER'S REMARK", left, doc.y, { width });
+      doc.y += 6;
+      doc.fillColor(MUTED).font("regular").fontSize(8).text("CLASS TEACHER'S REMARK", left, doc.y, { width });
       doc.fillColor(INK).fontSize(10).text(d.classTeacherRemark, { width });
     }
   }
 
   // Grading scale legend
   if (d.scale.length) {
-    doc.moveDown(1.2);
-    doc.fillColor(MUTED).font("Helvetica").fontSize(8).text("GRADING SCALE", left, doc.y, { width });
-    const legend = [...d.scale].sort((a, b) => b.minPercent - a.minPercent).map((b) => `${b.label}: ${b.minPercent}%+${b.remark ? ` (${b.remark})` : ""}`).join("   ·   ");
+    doc.y += 14;
+    doc.fillColor(MUTED).font("regular").fontSize(8).text("GRADING SCALE", left, doc.y, { width });
     doc.fillColor(INK).fontSize(9).text(legend, { width });
   }
 
   // Footer on the last page
-  const footY = doc.page.height - doc.page.margins.bottom - 24;
   rule(doc, left, width, footY - 8);
-  doc.fillColor(MUTED).font("Helvetica").fontSize(8).text(
+  doc.fillColor(MUTED).font("regular").fontSize(8).text(
     `${d.exam.publishedAt ? `Results published ${day(d.exam.publishedAt)}` : "Draft results"} · Generated ${day(now)} · Absent counts as 0 and fails the subject.`,
     left,
     footY,

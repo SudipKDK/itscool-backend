@@ -14,10 +14,10 @@ export type Db = Prisma.TransactionClient;
  * Run `fn` in a SERIALIZABLE transaction, retrying on serialization conflicts. Use it when
  * a check-then-write must not race (capacity limits, schedule overlaps, last-admin rules).
  */
-export async function serializable<T>(fn: (tx: Db) => Promise<T>, attempts = 5): Promise<T> {
+export async function serializable<T>(fn: (tx: Db) => Promise<T>, attempts = 5, timeout?: number): Promise<T> {
   for (let i = 1; ; i++) {
     try {
-      return await prisma.$transaction(fn, { isolationLevel: "Serializable" });
+      return await prisma.$transaction(fn, { isolationLevel: "Serializable", ...(timeout && { timeout }) });
     } catch (error) {
       if (i >= attempts || !isSerializationFailure(error)) throw error;
       await sleep(10 * i + Math.random() * 20 * i); // jittered backoff
