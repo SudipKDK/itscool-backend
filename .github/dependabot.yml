@@ -19,3 +19,7 @@ updates:
       directory: /
       target-branch: dev
       schedule: { interval: weekly }
+      # Major Node bumps are done by hand: odd majors (25, 27) are short-lived non-LTS releases.
+      ignore:
+          - dependency-name: node
+            update-types: ["version-update:semver-major"]

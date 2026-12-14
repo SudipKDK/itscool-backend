@@ -127,6 +127,7 @@ jobs:
                   context: .
                   load: true
                   tags: ${{ env.LOCAL_IMAGE }}
+                  pull: true # fresh base image every run; the gha cache must not pin an old, vulnerable one
                   cache-from: type=gha
                   cache-to: type=gha,mode=max
 
